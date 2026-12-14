@@ -1093,6 +1093,70 @@ out=$(run_preflight "$r" 73 mono); note_scratch "$out"
 eq "  explicit false survives"     "$(grep -c '^unapprove_on_dirty_reround=false' "$(jq -r '.manager_brief_path' <<<"$out")")" "1"
 rm -rf "$r"
 
+# min_clean_round_by_target: a glob on the MR's target branch overrides
+# min_clean_round. Round 1, tiny relax off, so only the round rule can make it eligible.
+echo "[min_clean_round_by_target]"
+r=$(mkfixture "feature/x" "epic/foo")
+cfg="$r/repo/.claude/skills/qa-cycle/config.json"
+mcr() {  # $1 = jq value for min_clean_round_by_target ("null" = unset) -> preflight JSON
+  jq --argjson v "$1" '.qa_agent.approval.tiny_mr_relax_to_round_1 = false
+     | .qa_agent.approval.min_clean_round_by_target = $v' "$cfg" > "$cfg.t" && mv "$cfg.t" "$cfg"
+  run_preflight "$r" 73 mono
+}
+out=$(mcr null)
+eq "no override: effective 2, not eligible" \
+   "$(jq -r '"\(.effective_min_clean_round) \(.approval_eligible) \(.min_clean_round_relaxed)"' <<<"$out")" "2 false false"
+out=$(mcr '[{"target_branch":"epic/*","min_clean_round":1}]')
+eq "epic/* -> 1: eligible at round 1, and marked relaxed" \
+   "$(jq -r '"\(.effective_min_clean_round) \(.approval_eligible) \(.min_clean_round_relaxed)"' <<<"$out")" "1 true true"
+# Highest entry FIRST, so last-match-wins cannot pass this.
+out=$(mcr '[{"target_branch":"epic/f*","min_clean_round":3},{"target_branch":"epic/*","min_clean_round":1}]')
+eq "several match: the strictest wins" "$(jq -r '"\(.effective_min_clean_round) \(.approval_eligible)"' <<<"$out")" "3 false"
+out=$(mcr '[{"target_branch":"release/*","min_clean_round":1}]')
+eq "non-matching glob: no change"      "$(jq -r '"\(.effective_min_clean_round) \(.approval_eligible)"' <<<"$out")" "2 false"
+for bad in '[{"target_branch":"epic/*","min_clean_round":0}]' '[{"target_branch":"epic/*","min_clean_round":1.5}]' \
+           '[{"target_branch":"epic/*","min_clean_round":"1"}]' \
+           '[{"target_branch":"","min_clean_round":1}]' '[{"target_branch":"epic/*"}]' '{"epic/*":1}' \
+           '[{"target_branch":"epic/*","min_clean_round":1},"junk"]'; do
+  out=$(mcr "$bad"); rc=$?
+  eq "invalid $bad: warns, ignores all, exit 0" \
+     "$rc $(jq -r '"\(.effective_min_clean_round) \(.approval_eligible) \([.warnings[]|select(startswith("min_clean_round_by_target_invalid"))]|length)"' <<<"$out")" "0 2 false 1"
+done
+# At or past the base round the override is not what makes it eligible: not relaxed,
+# so the gate adds no reviewed-head check.
+jq '.qa_agent.approval.min_clean_round = 1' "$cfg" > "$cfg.t" && mv "$cfg.t" "$cfg"
+out=$(mcr '[{"target_branch":"epic/*","min_clean_round":1}]')
+eq "round >= base, override matches: eligible, NOT relaxed" \
+   "$(jq -r '"\(.approval_eligible) \(.min_clean_round_relaxed)"' <<<"$out")" "true false"
+jq 'del(.qa_agent.approval.min_clean_round)' "$cfg" > "$cfg.t" && mv "$cfg.t" "$cfg"
+# 3.0 must never reach bash's integer tests as "3.0". jq >= 1.7 keeps the literal,
+# so it is invalid; an older jq normalises it to 3, which must then act as 3.
+out=$(mcr '[{"target_branch":"epic/*","min_clean_round":3.0}]')
+if [ "$(jq -n '3.0|tostring')" = '"3.0"' ]; then
+  eq "3.0 (literal kept): invalid, warned" \
+     "$(jq -r '"\(.effective_min_clean_round) \([.warnings[]|select(startswith("min_clean_round_by_target_invalid"))]|length)"' <<<"$out")" "2 1"
+else
+  eq "3.0 (normalised to 3): acts as 3" "$(jq -r '.effective_min_clean_round' <<<"$out")" "3"
+fi
+jq '.qa_agent.approval.tiny_mr_relax_to_round_1 = true' "$cfg" > "$cfg.t" && mv "$cfg.t" "$cfg"
+jq '.qa_agent.approval.min_clean_round_by_target = [{"target_branch":"epic/*","min_clean_round":1}]' "$cfg" > "$cfg.t" && mv "$cfg.t" "$cfg"
+out=$(run_preflight "$r" 73 mono)
+eq "tiny relax also applies: eligible, NOT marked relaxed" \
+   "$(jq -r '"\(.approval_eligible) \(.min_clean_round_relaxed)"' <<<"$out")" "true false"
+rm -rf "$r"
+# A protected target is never relaxed, but may be tightened.
+r=$(mkfixture "feature/x" "main"); cfg="$r/repo/.claude/skills/qa-cycle/config.json"
+out=$(mcr '[{"target_branch":"ma*","min_clean_round":1}]')
+eq "protected target: never relaxed"   "$(jq -r '"\(.effective_min_clean_round) \(.approval_eligible) \(.min_clean_round_relaxed)"' <<<"$out")" "2 false false"
+out=$(mcr '[{"target_branch":"main","min_clean_round":3}]')
+eq "  ...but may be tightened"         "$(jq -r '.effective_min_clean_round' <<<"$out")" "3"
+# The base knob itself: a malformed value is a config error (exit 2), never a guess.
+for badbase in '"two"' '0' '-1' '"00"' '"07"'; do
+  jq --argjson v "$badbase" '.qa_agent.approval.min_clean_round = $v' "$cfg" > "$cfg.t" && mv "$cfg.t" "$cfg"
+  run_preflight "$r" 73 mono >/dev/null; eq "min_clean_round $badbase -> exit 2" "$?" "2"
+done
+rm -rf "$r"
+
 # ---------------------------------------------------------------------------
 echo "[verify detection — the project's own rules, discovered not configured]"
 DETECT="$REPO_SRC/lib/detect-verify.sh"
@@ -3817,6 +3881,24 @@ gate_case() {  # $1 label, $2 preflight jq mutation, $3 env prefix, $4 expected 
 }
 gate_case "no QA token"              '.qa_token_ok = false'       ''  qa-token
 gate_case "not approval-eligible"    '.approval_eligible = false' ''  approval-eligible
+# Eligible only via min_clean_round_by_target: approve only the head the panel reviewed.
+g=$(mkgate '.min_clean_round_relaxed = true')
+jq --arg h "$(git -C "$g/repo" rev-parse HEAD)" '.sync.head_sha = $h' "$g/scratch/preflight.json" > "$g/pf" && mv "$g/pf" "$g/scratch/preflight.json"
+out=$(run_gate "$g" --round-blocking false)
+eq "relaxed round, HEAD is the reviewed head -> approve" "$(jq -r '.decision' <<<"$out")" "approve"
+eq "  ...relaxed-round passes" "$(jq -r '.reasons[]|select(.check=="relaxed-round")|.state' <<<"$out")" "pass"
+echo y > "$g/repo/b"; git -C "$g/repo" add b; git -C "$g/repo" commit -qm fix
+out=$(run_gate "$g" --round-blocking false)
+eq "relaxed round, fix commit after review -> refuse" "$(jq -r '.decision' <<<"$out")" "refuse"
+eq "  ...blamed on relaxed-round" "$(jq -r '.reasons[]|select(.check=="relaxed-round")|.state' <<<"$out")" "fail"
+jq '.sync.head_sha = ""' "$g/scratch/preflight.json" > "$g/pf" && mv "$g/pf" "$g/scratch/preflight.json"
+out=$(run_gate "$g" --round-blocking false)
+eq "relaxed round, no reviewed head -> unevaluable" "$(jq -r '"\(.decision) \(.reasons[]|select(.check=="relaxed-round")|.state)"' <<<"$out")" "refuse unevaluable"
+rm -rf "$g"
+g=$(mkgate)
+eq "not relaxed: no relaxed-round check at all" \
+   "$(run_gate "$g" --round-blocking false | jq -r '[.reasons[]|select(.check=="relaxed-round")]|length')" "0"
+rm -rf "$g"
 # Blocking findings take --round-blocking true, so it needs its own call rather
 # than gate_case's fixed `--round-blocking false`.
 g=$(mkgate)

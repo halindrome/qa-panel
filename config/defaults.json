@@ -46,6 +46,7 @@
     "expected_username": "",
     "approval": {
       "min_clean_round": 2,
+      "min_clean_round_by_target": [],
       "tiny_mr_relax_to_round_1": true,
       "tiny_mr_max_lines_changed": 50,
       "unapprove_on_dirty_reround": true,

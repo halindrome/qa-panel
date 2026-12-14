@@ -127,15 +127,11 @@ SAST_GATE_ENABLED=$(jq -r '.sast_gate.wait_on_approval_round // true' "$MERGED_C
 POLL_INTERVAL=$(jq -r '.sast_gate.poll_interval_seconds // 90' "$MERGED_CONFIG")
 MAX_WAIT=$(jq -r '.sast_gate.max_wait_seconds // 900' "$MERGED_CONFIG")
 ASK_BEFORE_WAIT=$(jq -r '.sast_gate.ask_user_before_wait // true' "$MERGED_CONFIG")
-MIN_CLEAN_ROUND=$(jq -r '.qa_agent.approval.min_clean_round // 2' "$MERGED_CONFIG")
-TINY_RELAX=$(jq -r '.qa_agent.approval.tiny_mr_relax_to_round_1 // false' "$MERGED_CONFIG")
-TINY_MAX=$(jq -r '.qa_agent.approval.tiny_mr_max_lines_changed // 50' "$MERGED_CONFIG")
 ```
 
-Determine **approval-eligibility for this round** using the same rule as Step 3E:
-
-- `N >= MIN_CLEAN_ROUND`, OR
-- `TINY_RELAX = true` AND total lines changed (insertions + deletions from `git diff --stat`) `<= TINY_MAX`.
+**Approval-eligibility for this round** is `preflight.json .approval_eligible`. Read it;
+never recompute it from the config knobs: preflight also applies
+`min_clean_round_by_target`, which a recomputation from `min_clean_round` would miss.
 
 **Branching:**
 

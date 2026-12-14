@@ -130,9 +130,25 @@ fi
 # --- approval eligibility ---------------------------------------------------
 case "$APPROVAL_ELIGIBLE" in
   true)  _pass approval-eligible "preflight computed the round as approval-eligible" ;;
-  false) _fail approval-eligible "preflight computed this round as not yet approval-eligible (min_clean_round)" ;;
+  false) _fail approval-eligible "preflight computed this round as not yet approval-eligible (effective_min_clean_round)" ;;
   *)     _unev approval-eligible "approval_eligible missing from preflight.json" ;;
 esac
+
+# --- relaxed round: nothing committed after the review ----------------------
+# Eligibility via min_clean_round_by_target only holds for the commit the panel
+# reviewed. A minor-only round still counts as clean, so a fix commit made after
+# it would be approved with no review at all.
+if [ "$(pf '.min_clean_round_relaxed')" = "true" ]; then
+  _reviewed=$(pf '.sync.head_sha')
+  _head=$(git -C "$TARGET_ABS" rev-parse HEAD 2>/dev/null || true)
+  if [ -z "$_reviewed" ] || [ -z "$_head" ]; then
+    _unev relaxed-round "eligible only via min_clean_round_by_target, but the reviewed head (${_reviewed:-<none>}) or HEAD (${_head:-<unknown>}) is unreadable"
+  elif [ "$_reviewed" = "$_head" ]; then
+    _pass relaxed-round "eligible via min_clean_round_by_target; HEAD is the reviewed head $_head"
+  else
+    _fail relaxed-round "eligible only via min_clean_round_by_target, but HEAD $_head is not the reviewed head $_reviewed: a fix commit landed after the review, so it needs another round"
+  fi
+fi
 
 # --- schema gate ------------------------------------------------------------
 # Non-schema MRs need NO human approval: QA-agent-alone after a clean round is the

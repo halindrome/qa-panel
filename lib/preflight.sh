@@ -332,6 +332,10 @@ cfg_bool() {   # $1 = jq path, $2 = default when the key is absent
 # Defaults must match config/defaults.json: they apply only when a key is absent,
 # so a drifted default silently changes approval policy.
 MIN_CLEAN_ROUND=$(jq -r '.qa_agent.approval.min_clean_round // 2' "$BB")
+# A config error, not a fallback: guessing a value here could relax approval.
+case "$MIN_CLEAN_ROUND" in
+  ''|*[!0-9]*|0*) die_usage "qa_agent.approval.min_clean_round must be an integer >= 1, got: $MIN_CLEAN_ROUND" ;;
+esac
 TINY_RELAX=$(cfg_bool '.qa_agent.approval.tiny_mr_relax_to_round_1' true)
 
 # Branches this script must never push to. The old prose Step 2 relied on the
@@ -1199,11 +1203,46 @@ fi
 #
 # Eligibility is NECESSARY, NOT SUFFICIENT. Step 3E still re-checks every gate
 # (clean round, QA_TOKEN_OK, schema-change acknowledgement) before approving.
+#
+# qa_agent.approval.min_clean_round_by_target overrides min_clean_round for target
+# branches matching a glob; if several match, the strictest (highest) wins. A
+# target in protected_branches is never relaxed below min_clean_round: the list
+# names the branches that must keep full review. An invalid list is ignored with
+# a warning rather than half-applied — a dropped entry could be the one tightening.
+EFFECTIVE_MIN_CLEAN_ROUND="$MIN_CLEAN_ROUND"
+_mcr_by=$(jq -c '.qa_agent.approval.min_clean_round_by_target // []' "$BB")
+if ! jq -e 'type == "array" and all(.[]; type == "object"
+      and (.target_branch | type) == "string" and (.target_branch | length) > 0
+      and (.min_clean_round | type) == "number" and .min_clean_round >= 1
+      and (.min_clean_round | tostring | test("^[0-9]+$")))' <<<"$_mcr_by" >/dev/null 2>&1; then
+  WARNINGS+=("min_clean_round_by_target_invalid (each entry needs a non-empty target_branch glob and an integer min_clean_round >= 1; all overrides ignored, using min_clean_round=${MIN_CLEAN_ROUND})")
+elif [ -n "$TARGET_BRANCH" ]; then
+  _mcr_best=""
+  while IFS=$'\t' read -r _mcr_glob _mcr_n; do
+    # shellcheck disable=SC2053  # unquoted on purpose: the entry is a glob
+    [[ "$TARGET_BRANCH" == $_mcr_glob ]] || continue
+    if [ -z "$_mcr_best" ] || [ "$_mcr_n" -gt "$_mcr_best" ]; then _mcr_best="$_mcr_n"; fi
+  done < <(jq -r '.[] | [.target_branch, (.min_clean_round | tostring)] | @tsv' <<<"$_mcr_by")
+  # The configured list only, NOT is_protected: that also counts the MR's own
+  # target as protected (it refuses pushes there), which would block every override.
+  if [ -n "$_mcr_best" ] && { ! printf '%s\n' "$PROTECTED_BRANCHES" | grep -qxF -- "$TARGET_BRANCH" \
+       || [ "$_mcr_best" -gt "$MIN_CLEAN_ROUND" ]; }; then
+    EFFECTIVE_MIN_CLEAN_ROUND="$_mcr_best"
+  fi
+fi
+
 APPROVAL_ELIGIBLE=false
-if [ "$ROUND" -ge "$MIN_CLEAN_ROUND" ]; then
+# true when eligibility rests on the override alone. The gate then requires that
+# no fix commit landed after the review (HEAD == sync.head_sha): a minor-only
+# round still counts as clean, and its fixes would otherwise ship unreviewed.
+MIN_CLEAN_ROUND_RELAXED=false
+if [ "$ROUND" -ge "$EFFECTIVE_MIN_CLEAN_ROUND" ]; then
   APPROVAL_ELIGIBLE=true
-elif [ "$TINY_RELAX" = "true" ] && [ "$IS_TINY" = "true" ]; then
+  if [ "$ROUND" -lt "$MIN_CLEAN_ROUND" ]; then MIN_CLEAN_ROUND_RELAXED=true; fi
+fi
+if [ "$TINY_RELAX" = "true" ] && [ "$IS_TINY" = "true" ]; then
   APPROVAL_ELIGIBLE=true
+  MIN_CLEAN_ROUND_RELAXED=false
 fi
 
 # Fix-commit subject, rendered here rather than assembled in the skill. A scope
@@ -2278,6 +2317,8 @@ PREFLIGHT_JSON=$(jq -n \
   --arg fix_mandate_path "$FIX_MANDATE_FILE" \
   --arg commit_subject "$COMMIT_SUBJECT" \
   --argjson approval_eligible "$APPROVAL_ELIGIBLE" \
+  --argjson effective_min_clean_round "$EFFECTIVE_MIN_CLEAN_ROUND" \
+  --argjson min_clean_round_relaxed "$MIN_CLEAN_ROUND_RELAXED" \
   --arg manager_brief_path "$MANAGER_BRIEF" \
   --argjson qa_fix_commits "$QA_FIX_COMMITS" \
   --arg status_path "$STATUS_FILE" \
@@ -2341,6 +2382,8 @@ PREFLIGHT_JSON=$(jq -n \
                cmm_index_state: $cmm_index_state },
     commit_subject: $commit_subject,
     approval_eligible: $approval_eligible,
+    effective_min_clean_round: $effective_min_clean_round,
+    min_clean_round_relaxed: $min_clean_round_relaxed,
     manager_brief_path: $manager_brief_path,
     qa_fix_commits: $qa_fix_commits,
     status_path: $status_path,
