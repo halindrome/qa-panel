@@ -128,7 +128,7 @@ the script rather than this list. Consider approving only when ALL of these hold
   | `CI_STATE` | Action |
   |---|---|
   | `success` + sha match | gate satisfied |
-  | `running` | **wait**, then re-probe. Do not approve, and do not "approve pending CI". |
+  | `running` | **wait**, then re-probe. Do not approve, and do not "approve pending CI". `bash "${CLAUDE_PLUGIN_ROOT}/lib/ci-wait.sh" "$QA_SCRATCH" [--timeout <s>]` does the wait: it resolves the MR's current head live (so a fix push is covered) and exits 0 success / 1 failed or did-not-run / 2 no verdict on that head. Re-run the gate afterwards; ci-wait is not the gate. |
   | `failed` | do not approve. Fix it — this round put the commit there. |
   | `did-not-run` | the pipeline was cancelled / timed out / never got a runner. **Do not tell the operator to fix anything** — there is no verdict to act on. Ask them to re-run it, then re-probe. |
   | `none` | no CI exists for this MR. Record `ci: none-found`; that is a finding about the project, **never** a pass. |

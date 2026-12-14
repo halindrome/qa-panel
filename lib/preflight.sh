@@ -612,6 +612,7 @@ SYNC_FAILED=false
 SYNC_REASON=""
 SYNC_ALREADY_UPTODATE=false
 SYNC_PUSHED=false
+SYNC_HEAD_SHA=""
 UNEXPECTED_DELETIONS=false
 declare -a WARNINGS=()
 
@@ -832,6 +833,10 @@ if [ "$SYNC_FAILED" != "true" ] && [ "$UNEXPECTED_DELETIONS" != "true" ]; then
   if [ -z "$head_sha" ] || [ "$head_sha" != "$mr_head_sha" ]; then
     SYNC_FAILED=true
     SYNC_REASON="after sync, HEAD (${head_sha:-unresolved}) is not the MR head $REMOTE/$SOURCE_BRANCH (${mr_head_sha:-missing}); refusing to review a commit the MR does not point at."
+  else
+    # The commit this round reviews. Set only once verified equal to the MR head,
+    # so an empty value always means "no verified head", never a guess.
+    SYNC_HEAD_SHA="$head_sha"
   fi
 fi
 
@@ -2239,6 +2244,7 @@ PREFLIGHT_JSON=$(jq -n \
   --argjson mr_approved "$MR_APPROVED" \
   --argjson sync_failed "$SYNC_FAILED" --arg sync_reason "$SYNC_REASON" \
   --argjson sync_uptodate "$SYNC_ALREADY_UPTODATE" --argjson sync_pushed "$SYNC_PUSHED" \
+  --arg sync_head_sha "$SYNC_HEAD_SHA" \
   --argjson unexpected_deletions "$UNEXPECTED_DELETIONS" \
   --argjson deleted_files "$DELETED_FILES_JSON" \
   --arg diffstat "$DIFF_SUMMARY" \
@@ -2294,7 +2300,8 @@ PREFLIGHT_JSON=$(jq -n \
     qa_token_env: $qa_token_env, qa_token_file: $qa_token_file,
     mr_approved: $mr_approved,
     sync: { failed: $sync_failed, reason: $sync_reason, already_up_to_date: $sync_uptodate,
-            pushed: $sync_pushed, unexpected_deletions: $unexpected_deletions,
+            pushed: $sync_pushed, head_sha: $sync_head_sha,
+            unexpected_deletions: $unexpected_deletions,
             deleted_files: $deleted_files,
             diffstat: $diffstat },
     diff_scope: { insertions: $insertions, deletions: $deletions, total_changed: $total_changed, is_tiny: $is_tiny },

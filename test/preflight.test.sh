@@ -280,6 +280,7 @@ done
 r=$(mkfixture "feature/x" "main"); out=$(run_preflight "$r" 73 mono); rc=$?
 note_scratch "$out"; eq "unprotected source -> exit 0" "$rc" "0"
 eq "  sync.failed=false" "$(jq -r '.sync.failed' <<<"$out")" "false"
+eq "  sync.head_sha is the reviewed HEAD" "$(jq -r '.sync.head_sha' <<<"$out")" "$(git -C "$r/repo" rev-parse HEAD)"
 rm -rf "$r"
 # (c) source branch == the MR's own target branch is refused even if not listed.
 r=$(mkfixture "not-listed" "not-listed"); out=$(run_preflight "$r" 73 mono); rc=$?
@@ -291,6 +292,7 @@ git -C "$r/repo" remote set-url origin /nonexistent/nope.git
 out=$(run_preflight "$r" 73 mono); rc=$?
 note_scratch "$out"; eq "broken remote -> exit 4" "$rc" "4"
 eq "  reason mentions fetch" "$(jq -r '.sync.reason|test("fetch")' <<<"$out")" "true"
+eq "  sync.head_sha empty: no verified head" "$(jq -r '.sync.head_sha' <<<"$out")" ""
 rm -rf "$r"
 # (e) local branch BEHIND the MR head (a fix pushed from another worktree): sync
 # fast-forwards it, so the round reviews the MR head, not the stale local tip.
@@ -3881,6 +3883,91 @@ eq "no forge CLI reachable -> refuse" "$(jq -r '.decision' <<<"$out")" "refuse"
 eq "  ...and says unevaluable, not failed" \
    "$(jq -r '[.reasons[]|select(.state=="unevaluable")]|length >= 1' <<<"$out")" "true"
 rm -rf "$g"
+
+# ===========================================================================
+# lib/ci-wait.sh — wait for CI on the MR's CURRENT head
+#
+# The property under test: only a terminal verdict on the commit the remote
+# branch points at NOW ends the wait with 0 or 1. A pipeline for any other SHA,
+# no pipeline, or an unreadable answer is exit 2 at the deadline — never success.
+# A real bare remote backs `ls-remote`; `glab` is stubbed one layer down, as above.
+# ===========================================================================
+echo "[ci-wait.sh — CI verdict on the current head only]"
+
+mkciwait() {  # echoes root dir; root/repo is a clone whose origin has feature/x
+  local root; root=$(mktemp -d)
+  local S="$root/scratch" bin="$root/bin" plug="$root/plugin"
+  mkdir -p "$S" "$bin" "$plug"
+  cp "$REPO_SRC/lib/ci-wait.sh" "$REPO_SRC/lib/forge.sh" "$REPO_SRC/lib/forge-gitlab.sh" "$REPO_SRC/lib/forge-github.sh" "$plug/"
+  git init -q --bare "$root/origin.git"
+  git init -q -b feature/x "$root/repo"
+  git -C "$root/repo" config user.email t@t.t; git -C "$root/repo" config user.name t
+  echo x > "$root/repo/a"; git -C "$root/repo" add a; git -C "$root/repo" commit -qm init
+  git -C "$root/repo" remote add origin "$root/origin.git"
+  git -C "$root/repo" push -q origin feature/x
+  local head; head=$(git -C "$root/repo" rev-parse HEAD)
+  jq -n --arg t "$root/repo" --arg h "$head" '{
+      mr: 7, project: "grp/proj", remote: "origin", target_abs: $t,
+      source_branch: "feature/x", sync: { head_sha: $h },
+      qa_token_env: "CIW_TEST_TOKEN", qa_token_file: "/nonexistent"
+    }' > "$S/preflight.json"
+  # CIW_SEQ, when set, is a file of statuses consumed one per probe (the last one
+  # repeats), so a case can prove the script actually polls.
+  cat > "$bin/glab" <<'STUB'
+#!/usr/bin/env bash
+ST="${CIW_STATUS:-success}"
+if [ -n "${CIW_SEQ:-}" ]; then
+  ST=$(head -1 "$CIW_SEQ"); [ "$(wc -l < "$CIW_SEQ")" -gt 1 ] && sed -i.bak 1d "$CIW_SEQ"
+fi
+SHA="${CIW_SHA:?}"
+case "$*" in
+  *"merge_requests/7"*)
+      if [ "$ST" = "none" ]; then jq -nc --arg s "$SHA" '{sha:$s}'
+      else jq -nc --arg t "$ST" --arg s "$SHA" '{head_pipeline:{status:$t,sha:$s},sha:$s}'; fi ;;
+  *)  echo '{}' ;;
+esac
+STUB
+  chmod +x "$bin/glab"
+  echo "$root"
+}
+run_ciwait() { local root="$1"; shift  # remaining args: env assignments, then -- flags
+  local envs=(); while [ $# -gt 0 ] && [ "$1" != "--" ]; do envs+=("$1"); shift; done
+  [ "${1:-}" = "--" ] && shift
+  env PATH="$root/bin:$PATH" QA_FORGE=gitlab CIW_TEST_TOKEN=tok "${envs[@]}" \
+      bash "$root/plugin/ci-wait.sh" "$root/scratch" --interval 0 "$@" 2>/dev/null; }
+
+c=$(mkciwait); h=$(git -C "$c/repo" rev-parse HEAD)
+out=$(run_ciwait "$c" CIW_SHA="$h" -- --timeout 0); rc=$?
+eq "CI green on the current head -> exit 0"   "$rc" "0"
+eq "  ...state success, matches_head true"    "$(jq -r '"\(.state) \(.matches_head)"' <<<"$out")" "success true"
+out=$(run_ciwait "$c" CIW_SHA="$h" CIW_STATUS=failed -- --timeout 0); rc=$?
+eq "CI failed on the current head -> exit 1"  "$rc" "1"
+out=$(run_ciwait "$c" CIW_SHA="$h" CIW_STATUS=canceled -- --timeout 0); rc=$?
+eq "pipeline cancelled -> exit 1"             "$rc" "1"
+eq "  ...reported as did-not-run, not failed" "$(jq -r '.state' <<<"$out")" "did-not-run"
+out=$(run_ciwait "$c" CIW_SHA="$h" CIW_STATUS=running -- --timeout 0); rc=$?
+eq "still running at the deadline -> exit 2"  "$rc" "2"
+out=$(run_ciwait "$c" CIW_SHA="$h" CIW_STATUS=none -- --timeout 0); rc=$?
+eq "no pipeline at all -> exit 2, not a pass" "$rc" "2"
+# Polls until terminal: running, running, success.
+printf 'running\nrunning\nsuccess\n' > "$c/seq"
+out=$(run_ciwait "$c" CIW_SHA="$h" CIW_SEQ="$c/seq" -- --timeout 30); rc=$?
+eq "running then success -> keeps polling, exit 0" "$rc" "0"
+eq "  ...every queued status was consumed"          "$(cat "$c/seq")" "success"
+
+# The head MOVES after preflight (a Step 3C fix push). The verdict must be about
+# the new head, which preflight.json's sync.head_sha does not know.
+echo fix > "$c/repo/fix"; git -C "$c/repo" add fix; git -C "$c/repo" commit -qm fix
+git -C "$c/repo" push -q origin feature/x
+h2=$(git -C "$c/repo" rev-parse HEAD)
+out=$(run_ciwait "$c" CIW_SHA="$h" -- --timeout 0); rc=$?
+eq "green only on the pre-fix head -> exit 2"     "$rc" "2"
+eq "  ...matches_head false, head is the new SHA" "$(jq -r '"\(.matches_head) \(.head_sha)"' <<<"$out")" "false $h2"
+out=$(run_ciwait "$c" CIW_SHA="$h2" -- --timeout 0); rc=$?
+eq "green on the new head -> exit 0"              "$rc" "0"
+out=$(run_ciwait "$c" CIW_SHA="$h2" -- --timeout nope); rc=$?
+eq "malformed --timeout -> exit 5"                "$rc" "5"
+rm -rf "$c"
 
 # ===========================================================================
 # The SAST helper gets an ABSOLUTE target path
