@@ -332,6 +332,10 @@ cfg_bool() {   # $1 = jq path, $2 = default when the key is absent
 # Defaults must match config/defaults.json: they apply only when a key is absent,
 # so a drifted default silently changes approval policy.
 MIN_CLEAN_ROUND=$(jq -r '.qa_agent.approval.min_clean_round // 2' "$BB")
+# A config error, not a fallback: guessing a value here could relax approval.
+case "$MIN_CLEAN_ROUND" in
+  ''|*[!0-9]*|0) die_usage "qa_agent.approval.min_clean_round must be an integer >= 1, got: $MIN_CLEAN_ROUND" ;;
+esac
 TINY_RELAX=$(cfg_bool '.qa_agent.approval.tiny_mr_relax_to_round_1' true)
 
 # Branches this script must never push to. The old prose Step 2 relied on the
@@ -1210,7 +1214,7 @@ _mcr_by=$(jq -c '.qa_agent.approval.min_clean_round_by_target // []' "$BB")
 if ! jq -e 'type == "array" and all(.[]; type == "object"
       and (.target_branch | type) == "string" and (.target_branch | length) > 0
       and (.min_clean_round | type) == "number" and .min_clean_round >= 1
-      and (.min_clean_round | floor) == .min_clean_round)' <<<"$_mcr_by" >/dev/null 2>&1; then
+      and (.min_clean_round | tostring | test("^[0-9]+$")))' <<<"$_mcr_by" >/dev/null 2>&1; then
   WARNINGS+=("min_clean_round_by_target_invalid (each entry needs a non-empty target_branch glob and an integer min_clean_round >= 1; all overrides ignored, using min_clean_round=${MIN_CLEAN_ROUND})")
 elif [ -n "$TARGET_BRANCH" ]; then
   _mcr_best=""

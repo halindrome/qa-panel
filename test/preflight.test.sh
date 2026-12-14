@@ -1109,17 +1109,28 @@ eq "no override: effective 2, not eligible" \
 out=$(mcr '[{"target_branch":"epic/*","min_clean_round":1}]')
 eq "epic/* -> 1: eligible at round 1, and marked relaxed" \
    "$(jq -r '"\(.effective_min_clean_round) \(.approval_eligible) \(.min_clean_round_relaxed)"' <<<"$out")" "1 true true"
-out=$(mcr '[{"target_branch":"epic/*","min_clean_round":1},{"target_branch":"epic/f*","min_clean_round":3}]')
+# Highest entry FIRST, so last-match-wins cannot pass this.
+out=$(mcr '[{"target_branch":"epic/f*","min_clean_round":3},{"target_branch":"epic/*","min_clean_round":1}]')
 eq "several match: the strictest wins" "$(jq -r '"\(.effective_min_clean_round) \(.approval_eligible)"' <<<"$out")" "3 false"
 out=$(mcr '[{"target_branch":"release/*","min_clean_round":1}]')
 eq "non-matching glob: no change"      "$(jq -r '"\(.effective_min_clean_round) \(.approval_eligible)"' <<<"$out")" "2 false"
 for bad in '[{"target_branch":"epic/*","min_clean_round":0}]' '[{"target_branch":"epic/*","min_clean_round":1.5}]' \
+           '[{"target_branch":"epic/*","min_clean_round":"1"}]' \
            '[{"target_branch":"","min_clean_round":1}]' '[{"target_branch":"epic/*"}]' '{"epic/*":1}' \
            '[{"target_branch":"epic/*","min_clean_round":1},"junk"]'; do
   out=$(mcr "$bad"); rc=$?
   eq "invalid $bad: warns, ignores all, exit 0" \
      "$rc $(jq -r '"\(.effective_min_clean_round) \(.approval_eligible) \([.warnings[]|select(startswith("min_clean_round_by_target_invalid"))]|length)"' <<<"$out")" "0 2 false 1"
 done
+# 3.0 must never reach bash's integer tests as "3.0". jq >= 1.7 keeps the literal,
+# so it is invalid; an older jq normalises it to 3, which must then act as 3.
+out=$(mcr '[{"target_branch":"epic/*","min_clean_round":3.0}]')
+if [ "$(jq -n '3.0|tostring')" = '"3.0"' ]; then
+  eq "3.0 (literal kept): invalid, warned" \
+     "$(jq -r '"\(.effective_min_clean_round) \([.warnings[]|select(startswith("min_clean_round_by_target_invalid"))]|length)"' <<<"$out")" "2 1"
+else
+  eq "3.0 (normalised to 3): acts as 3" "$(jq -r '.effective_min_clean_round' <<<"$out")" "3"
+fi
 jq '.qa_agent.approval.tiny_mr_relax_to_round_1 = true' "$cfg" > "$cfg.t" && mv "$cfg.t" "$cfg"
 jq '.qa_agent.approval.min_clean_round_by_target = [{"target_branch":"epic/*","min_clean_round":1}]' "$cfg" > "$cfg.t" && mv "$cfg.t" "$cfg"
 out=$(run_preflight "$r" 73 mono)
@@ -1132,6 +1143,11 @@ out=$(mcr '[{"target_branch":"ma*","min_clean_round":1}]')
 eq "protected target: never relaxed"   "$(jq -r '"\(.effective_min_clean_round) \(.approval_eligible) \(.min_clean_round_relaxed)"' <<<"$out")" "2 false false"
 out=$(mcr '[{"target_branch":"main","min_clean_round":3}]')
 eq "  ...but may be tightened"         "$(jq -r '.effective_min_clean_round' <<<"$out")" "3"
+# The base knob itself: a malformed value is a config error (exit 2), never a guess.
+for badbase in '"two"' '0' '-1'; do
+  jq --argjson v "$badbase" '.qa_agent.approval.min_clean_round = $v' "$cfg" > "$cfg.t" && mv "$cfg.t" "$cfg"
+  run_preflight "$r" 73 mono >/dev/null; eq "min_clean_round $badbase -> exit 2" "$?" "2"
+done
 rm -rf "$r"
 
 # ---------------------------------------------------------------------------

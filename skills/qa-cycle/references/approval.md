@@ -239,7 +239,7 @@ When the gate passes AND `MR_APPROVED=false`, confirm via AskUserQuestion before
 — it is the *only* thing that does, and it is what makes a clean round fully
 hands-free. It skips the **prompt**, never a **gate**: every bullet in the
 approval gate above still has to pass, so `--auto-approve` with an unverified QA
-token, or on a round below `min_clean_round`, still does not approve. On a round
+token, or on a round below `effective_min_clean_round`, still does not approve. On a round
 with confirmed critical/major findings it does not approve **either**, with one
 deliberate exception: the deferred-findings exit, which requires a human to have
 deferred each finding one by one — `--auto-approve` skips only the final confirm,
