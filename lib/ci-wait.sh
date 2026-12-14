@@ -42,8 +42,8 @@ PF="$S/preflight.json"
 TIMEOUT=1800; INTERVAL=30
 while [ $# -gt 0 ]; do
   case "$1" in
-    --timeout)  TIMEOUT="${2:-}";  shift 2 ;;
-    --interval) INTERVAL="${2:-}"; shift 2 ;;
+    --timeout)  TIMEOUT="${2:-}";  shift 2 || die "$1 needs a value" ;;
+    --interval) INTERVAL="${2:-}"; shift 2 || die "$1 needs a value" ;;
     *) die "unknown flag: $1" ;;
   esac
 done
@@ -60,8 +60,10 @@ done
 [ -d "$TARGET_ABS" ] || die "target_abs is not a directory: $TARGET_ABS"
 
 # Same token resolution as gate-approve.sh: env first, then file. Used only to read.
+# printenv, never ${!name} or eval: the name is config data, and both of those
+# execute a `$(...)` embedded in it.
 QA_TOKEN=""
-[ -n "$QA_TOKEN_ENV" ] && QA_TOKEN="${!QA_TOKEN_ENV:-}"
+[ -n "$QA_TOKEN_ENV" ] && QA_TOKEN=$(printenv "$QA_TOKEN_ENV" 2>/dev/null || true)
 if [ -z "$QA_TOKEN" ] && [ -n "$QA_TOKEN_FILE" ]; then
   _tf="${QA_TOKEN_FILE/#\~/$HOME}"
   [ -f "$_tf" ] && QA_TOKEN=$(tr -d '[:space:]' < "$_tf" 2>/dev/null)

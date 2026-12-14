@@ -310,6 +310,15 @@ fi
 
 EXPECTED_QA_USER=$(jq -r '.qa_agent.expected_username // ""' "$BB")
 QA_TOKEN_ENV=$(jq -r     '.qa_agent.token_env // "QA_AGENT_TOKEN"'    "$BB")
+# A variable NAME, and nothing else: project config is a file in the checkout, so a
+# branch can set it. ${!name} and eval both execute a `$(...)` embedded in a name;
+# every consumer uses printenv, and rejecting a non-identifier here keeps it out of
+# any shell recipe copied from the docs too.
+case "$QA_TOKEN_ENV" in
+  '') ;;   # empty disables the env lookup; the token file is used alone
+  [!A-Za-z_]*|*[!A-Za-z0-9_]*)
+    die_usage "qa_agent.token_env must be an environment variable name ([A-Za-z_][A-Za-z0-9_]*), got: $QA_TOKEN_ENV" ;;
+esac
 QA_TOKEN_FILE=$(jq -r --arg d "$QA_CONFIG_DIR/qa-agent-token" '.qa_agent.token_file // $d' "$BB")
 TINY_MAX=$(jq -r '.qa_agent.approval.tiny_mr_max_lines_changed // 50' "$BB")
 # NEVER read a boolean knob with jq's `//`. It is the ALTERNATIVE operator, not a
@@ -580,7 +589,7 @@ fi
 # Step 0.25 — QA agent token resolve + verify (env-var-prefix form is mandatory)
 # ---------------------------------------------------------------------------
 QA_TOKEN=""
-if [ -n "$QA_TOKEN_ENV" ]; then QA_TOKEN="${!QA_TOKEN_ENV:-}"; fi
+if [ -n "$QA_TOKEN_ENV" ]; then QA_TOKEN=$(printenv "$QA_TOKEN_ENV" 2>/dev/null || true); fi
 if [ -z "$QA_TOKEN" ]; then
   token_path="${QA_TOKEN_FILE/#\~/$HOME}"
   [ -s "$token_path" ] && QA_TOKEN="$(tr -d '[:space:]' < "$token_path")"

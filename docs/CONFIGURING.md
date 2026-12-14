@@ -143,7 +143,9 @@ developer's own credentials.
                 "expected_username": "qa-bot" } }
 ```
 
-Resolution is env var first, then file. `expected_username` is verified at preflight; a
+Resolution is env var first, then file. `token_env` must be an exported variable name
+(`[A-Za-z_][A-Za-z0-9_]*`), or `""` to use the file alone; anything else is a preflight
+usage error (exit 2). `expected_username` is verified at preflight; a
 mismatch degrades to the developer identity and skips approval rather than posting under
 the wrong name.
 

@@ -117,7 +117,7 @@ developer".
 ```bash
 QA_TOKEN_ENV=$(jq  -r '.qa_token_env'  "$QA_SCRATCH/preflight.json")
 QA_TOKEN_FILE=$(jq -r '.qa_token_file' "$QA_SCRATCH/preflight.json")
-QA_TOKEN="${!QA_TOKEN_ENV:-}"
+QA_TOKEN=$(printenv "$QA_TOKEN_ENV" 2>/dev/null)   # never ${!name}/eval: the name is config, and both execute $(...) in it
 [ -n "$QA_TOKEN" ] || QA_TOKEN=$(tr -d '[:space:]' < "${QA_TOKEN_FILE/#\~/$HOME}" 2>/dev/null)
 [ -n "$QA_TOKEN" ] || echo "WARNING: QA token empty -> posting as the developer"
 ```
