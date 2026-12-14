@@ -214,7 +214,12 @@ the script rather than this list. Consider approving only when ALL of these hold
   does not pass — the round ends unapproved, which is the correct outcome when the
   audit trail could not be written.
 - Either:
-  - Round number `N >= qa_agent.approval.min_clean_round`, OR
+  - Round number `N >= effective_min_clean_round` (preflight: `min_clean_round`, or the
+    strictest `min_clean_round_by_target` entry matching the target branch; a target in
+    `protected_branches` is never relaxed). When eligibility rests on that override
+    alone (`min_clean_round_relaxed=true`), the gate also requires HEAD to still be the
+    reviewed head `sync.head_sha`: a minor-only round counts as clean, and a fix commit
+    made after it would otherwise be approved unreviewed. OR
   - `qa_agent.approval.tiny_mr_relax_to_round_1=true` AND `diff_scope.is_tiny=true` (preflight computed it: `diff_scope.total_changed <= qa_agent.approval.tiny_mr_max_lines_changed`).
 
 When the gate passes AND `MR_APPROVED=false`, confirm via AskUserQuestion before approving:

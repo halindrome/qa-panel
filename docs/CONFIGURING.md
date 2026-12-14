@@ -168,6 +168,27 @@ backstop, and CI fails on secret-shaped literals.
     "allow_deferred_findings_exit": true } } }
 ```
 
+`min_clean_round_by_target` overrides `min_clean_round` by the MR's target branch:
+
+```json
+{ "qa_agent": { "approval": {
+    "min_clean_round_by_target": [ { "target_branch": "epic/*", "min_clean_round": 1 } ] } } }
+```
+
+- `target_branch` is a shell glob (`*` also matches `/`). If several entries match, the
+  highest `min_clean_round` wins.
+- A target listed in `protected_branches` (exact names) is never relaxed below
+  `min_clean_round`, though an entry may raise it. Put every branch that must keep full
+  review in that list.
+- A round made eligible only by the override is approved only while HEAD is still the
+  head the panel reviewed (`sync.head_sha`). Any fix commit, minor ones included, needs
+  another round.
+- An invalid list (an entry without a non-empty `target_branch` or an integer
+  `min_clean_round >= 1`) is ignored as a whole, with a `min_clean_round_by_target_invalid`
+  warning.
+- preflight reports the result as `effective_min_clean_round`, and
+  `min_clean_round_relaxed` says whether eligibility rests on the override.
+
 `allow_deferred_findings_exit` is the escape hatch for a cycle that ends on diminishing
 returns with findings still open. Without it, taking the panel's own advice to stop makes
 an MR permanently unapprovable — an endless cycle becomes a stuck one. It requires a

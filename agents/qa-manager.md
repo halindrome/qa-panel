@@ -52,7 +52,7 @@ Given directly in your prompt, because each depends on this invocation:
   (preflight seeds it). Gates the posting rule in step 5: a round that finds new
   blocking problems must not post onto a still-approved MR.
 - `approval_eligible` — whether this round is far enough along to be approvable at
-  all (preflight computes it from `min_clean_round` / the tiny-MR relax; you cannot
+  all (preflight computes it from `min_clean_round`, `min_clean_round_by_target` and the tiny-MR relax; you cannot
   derive it from `round` alone). Required for the `approval` and `sast_wait`
   decisions below. If it is missing from the brief, treat it as **false** and say so
   in `blocking_summary` — do NOT guess, and do NOT silently drop the decision.
