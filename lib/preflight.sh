@@ -310,6 +310,15 @@ fi
 
 EXPECTED_QA_USER=$(jq -r '.qa_agent.expected_username // ""' "$BB")
 QA_TOKEN_ENV=$(jq -r     '.qa_agent.token_env // "QA_AGENT_TOKEN"'    "$BB")
+# A variable NAME, and nothing else: project config is a file in the checkout, so a
+# branch can set it. ${!name} and eval both execute a `$(...)` embedded in a name;
+# every consumer uses printenv, and rejecting a non-identifier here keeps it out of
+# any shell recipe copied from the docs too.
+case "$QA_TOKEN_ENV" in
+  '') ;;   # empty disables the env lookup; the token file is used alone
+  [!A-Za-z_]*|*[!A-Za-z0-9_]*)
+    die_usage "qa_agent.token_env must be an environment variable name ([A-Za-z_][A-Za-z0-9_]*), got: $QA_TOKEN_ENV" ;;
+esac
 QA_TOKEN_FILE=$(jq -r --arg d "$QA_CONFIG_DIR/qa-agent-token" '.qa_agent.token_file // $d' "$BB")
 TINY_MAX=$(jq -r '.qa_agent.approval.tiny_mr_max_lines_changed // 50' "$BB")
 # NEVER read a boolean knob with jq's `//`. It is the ALTERNATIVE operator, not a
@@ -580,7 +589,7 @@ fi
 # Step 0.25 — QA agent token resolve + verify (env-var-prefix form is mandatory)
 # ---------------------------------------------------------------------------
 QA_TOKEN=""
-if [ -n "$QA_TOKEN_ENV" ]; then QA_TOKEN="${!QA_TOKEN_ENV:-}"; fi
+if [ -n "$QA_TOKEN_ENV" ]; then QA_TOKEN=$(printenv "$QA_TOKEN_ENV" 2>/dev/null || true); fi
 if [ -z "$QA_TOKEN" ]; then
   token_path="${QA_TOKEN_FILE/#\~/$HOME}"
   [ -s "$token_path" ] && QA_TOKEN="$(tr -d '[:space:]' < "$token_path")"
@@ -612,6 +621,7 @@ SYNC_FAILED=false
 SYNC_REASON=""
 SYNC_ALREADY_UPTODATE=false
 SYNC_PUSHED=false
+SYNC_HEAD_SHA=""
 UNEXPECTED_DELETIONS=false
 declare -a WARNINGS=()
 
@@ -832,6 +842,10 @@ if [ "$SYNC_FAILED" != "true" ] && [ "$UNEXPECTED_DELETIONS" != "true" ]; then
   if [ -z "$head_sha" ] || [ "$head_sha" != "$mr_head_sha" ]; then
     SYNC_FAILED=true
     SYNC_REASON="after sync, HEAD (${head_sha:-unresolved}) is not the MR head $REMOTE/$SOURCE_BRANCH (${mr_head_sha:-missing}); refusing to review a commit the MR does not point at."
+  else
+    # The commit this round reviews. Set only once verified equal to the MR head,
+    # so an empty value always means "no verified head", never a guess.
+    SYNC_HEAD_SHA="$head_sha"
   fi
 fi
 
@@ -2239,6 +2253,7 @@ PREFLIGHT_JSON=$(jq -n \
   --argjson mr_approved "$MR_APPROVED" \
   --argjson sync_failed "$SYNC_FAILED" --arg sync_reason "$SYNC_REASON" \
   --argjson sync_uptodate "$SYNC_ALREADY_UPTODATE" --argjson sync_pushed "$SYNC_PUSHED" \
+  --arg sync_head_sha "$SYNC_HEAD_SHA" \
   --argjson unexpected_deletions "$UNEXPECTED_DELETIONS" \
   --argjson deleted_files "$DELETED_FILES_JSON" \
   --arg diffstat "$DIFF_SUMMARY" \
@@ -2294,7 +2309,8 @@ PREFLIGHT_JSON=$(jq -n \
     qa_token_env: $qa_token_env, qa_token_file: $qa_token_file,
     mr_approved: $mr_approved,
     sync: { failed: $sync_failed, reason: $sync_reason, already_up_to_date: $sync_uptodate,
-            pushed: $sync_pushed, unexpected_deletions: $unexpected_deletions,
+            pushed: $sync_pushed, head_sha: $sync_head_sha,
+            unexpected_deletions: $unexpected_deletions,
             deleted_files: $deleted_files,
             diffstat: $diffstat },
     diff_scope: { insertions: $insertions, deletions: $deletions, total_changed: $total_changed, is_tiny: $is_tiny },

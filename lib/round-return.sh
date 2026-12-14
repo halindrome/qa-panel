@@ -39,16 +39,17 @@ set -uo pipefail
 S="${1:-}"; shift || true
 [ -n "$S" ] && [ -d "$S" ] || { echo "round-return: no scratch dir" >&2; exit 2; }
 
+needs_value() { echo "round-return: $1 needs a value" >&2; exit 2; }
 SUMMARY=""; DECISIONS="[]"; CONTRACT_ALL_PASS="null"
 NOTE=""; POSTED="false"; NOTE_URL=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --summary)            SUMMARY="${2:-}"; shift 2 ;;
-    --decisions)          DECISIONS="${2:-[]}"; shift 2 ;;
-    --contract-all-pass)  CONTRACT_ALL_PASS="${2:-null}"; shift 2 ;;
-    --note)               NOTE="${2:-}"; shift 2 ;;
-    --posted)             POSTED="${2:-false}"; shift 2 ;;
-    --note-url)           NOTE_URL="${2:-}"; shift 2 ;;
+    --summary)            SUMMARY="${2:-}"; shift 2 || needs_value "$1" ;;
+    --decisions)          DECISIONS="${2:-[]}"; shift 2 || needs_value "$1" ;;
+    --contract-all-pass)  CONTRACT_ALL_PASS="${2:-null}"; shift 2 || needs_value "$1" ;;
+    --note)               NOTE="${2:-}"; shift 2 || needs_value "$1" ;;
+    --posted)             POSTED="${2:-false}"; shift 2 || needs_value "$1" ;;
+    --note-url)           NOTE_URL="${2:-}"; shift 2 || needs_value "$1" ;;
     *) echo "round-return: unknown flag '$1'" >&2; exit 2 ;;
   esac
 done

@@ -168,12 +168,13 @@ Before any QA round runs, resolve credentials for **QA-attributed GitLab actions
 2. **Resolve the token.** First check the env var named by `token_env` (default `QA_AGENT_TOKEN`):
 
    ```bash
-   # Guard against empty/unset token_env — bash ${!var:-} errors with
-   # "bad substitution" when var is empty (e.g. user dropped qa_agent.token_env
-   # from the merged config to disable env-var lookup).
+   # An empty token_env disables the env lookup. Read the variable with printenv,
+   # never ${!name} or eval: token_env is config data, and both of those execute
+   # a $(...) embedded in the name.
+   # preflight also rejects any token_env that is not [A-Za-z_][A-Za-z0-9_]* (exit 2).
    QA_TOKEN=""
    if [ -n "$token_env" ]; then
-     QA_TOKEN="${!token_env:-}"   # e.g. ${QA_AGENT_TOKEN:-}
+     QA_TOKEN=$(printenv "$token_env" 2>/dev/null || true)   # e.g. QA_AGENT_TOKEN
    fi
    ```
 

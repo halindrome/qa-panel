@@ -280,6 +280,7 @@ done
 r=$(mkfixture "feature/x" "main"); out=$(run_preflight "$r" 73 mono); rc=$?
 note_scratch "$out"; eq "unprotected source -> exit 0" "$rc" "0"
 eq "  sync.failed=false" "$(jq -r '.sync.failed' <<<"$out")" "false"
+eq "  sync.head_sha is the reviewed HEAD" "$(jq -r '.sync.head_sha' <<<"$out")" "$(git -C "$r/repo" rev-parse HEAD)"
 rm -rf "$r"
 # (c) source branch == the MR's own target branch is refused even if not listed.
 r=$(mkfixture "not-listed" "not-listed"); out=$(run_preflight "$r" 73 mono); rc=$?
@@ -291,6 +292,7 @@ git -C "$r/repo" remote set-url origin /nonexistent/nope.git
 out=$(run_preflight "$r" 73 mono); rc=$?
 note_scratch "$out"; eq "broken remote -> exit 4" "$rc" "4"
 eq "  reason mentions fetch" "$(jq -r '.sync.reason|test("fetch")' <<<"$out")" "true"
+eq "  sync.head_sha empty: no verified head" "$(jq -r '.sync.head_sha' <<<"$out")" ""
 rm -rf "$r"
 # (e) local branch BEHIND the MR head (a fix pushed from another worktree): sync
 # fast-forwards it, so the round reviews the MR head, not the stale local tip.
@@ -302,6 +304,9 @@ git -C "$r/repo" reset -q --hard HEAD~1
 out=$(run_preflight "$r" 73 mono); rc=$?
 note_scratch "$out"; eq "stale local branch -> exit 0" "$rc" "0"
 eq "  HEAD fast-forwarded to the MR head" "$(git -C "$r/repo" rev-parse HEAD)" "$mr_head"
+# The post-sync head, not the stale tip it started from: only a case where sync
+# MOVES HEAD can tell those apart.
+eq "  sync.head_sha is the fast-forwarded head" "$(jq -r '.sync.head_sha' <<<"$out")" "$mr_head"
 rm -rf "$r"
 # (f) local branch DIVERGED from the MR head: never guessed at.
 r=$(mkfixture "feature/x" "main")
@@ -340,6 +345,7 @@ out=$(run_preflight "$r" 73 mono); rc=$?
 note_scratch "$out"; eq "narrowed refspec, local ahead -> exit 0" "$rc" "0"
 eq "  the local commit reached the remote" \
    "$(git -C "$r/repo" ls-remote origin refs/heads/feature/x | awk '{print $1}')" "$(git -C "$r/repo" rev-parse HEAD)"
+eq "  sync.head_sha is the pushed head" "$(jq -r '.sync.head_sha' <<<"$out")" "$(git -C "$r/repo" rev-parse HEAD)"
 rm -rf "$r"
 # (i) the MR head moves between the push and the final check: only the post-push
 # HEAD == MR-head assertion can see it, so this case reaches that block alone.
@@ -350,6 +356,7 @@ chmod +x "$r/remote.git/hooks/post-receive"
 out=$(run_preflight "$r" 73 mono); rc=$?
 note_scratch "$out"; eq "MR head moved after the push -> exit 4" "$rc" "4"
 eq "  reason names the HEAD mismatch" "$(jq -r '.sync.reason|test("is not the MR head")' <<<"$out")" "true"
+eq "  sync.head_sha is empty: no head was verified" "$(jq -r '.sync.head_sha' <<<"$out")" ""
 rm -rf "$r"
 
 # ---------------------------------------------------------------------------
@@ -378,6 +385,7 @@ eq "  sync.pushed=false"               "$(jq -r '.sync.pushed' <<<"$out")" "fals
 eq "  REMOTE UNCHANGED (gate precedes push)" "$after" "$before"
 eq "  deleted_files lists the casualty" "$(jq -r '.sync.deleted_files|index("big.txt")!=null' <<<"$out")" "true"
 eq "  sync.reason is populated"         "$(jq -r '.sync.reason|length>0' <<<"$out")" "true"
+eq "  sync.head_sha is empty (nothing pushed or verified)" "$(jq -r '.sync.head_sha' <<<"$out")" ""
 rm -rf "$r"
 
 # ---------------------------------------------------------------------------
@@ -1043,6 +1051,23 @@ for k in qa_token_env qa_token_file expected_qa_user; do
 done
 eq "  qa_token_env is non-empty"  "$(jq -r '.qa_token_env  | length > 0' <<<"$out")" "true"
 eq "  qa_token_file is non-empty" "$(jq -r '.qa_token_file | length > 0' <<<"$out")" "true"
+rm -rf "$r"
+
+# token_env is a variable NAME. Project config is a file a branch can change, and
+# every consumer would otherwise have to defend against a `$(...)` in it.
+cn=$(mktemp -d)/canary
+r=$(mkfixture "feature/x" "main" ".qa_agent.token_env = \"a[\$(touch $cn)]\"")
+out=$(run_preflight "$r" 73 mono); rc=$?
+eq "token_env that is not an identifier -> exit 2" "$rc" "2"
+eq "  ...and it was never evaluated" "$([ -e "$cn" ] && echo EXECUTED || echo inert)" "inert"
+rm -rf "$r"
+r=$(mkfixture "feature/x" "main" '.qa_agent.token_env = "Q"'); out=$(run_preflight "$r" 73 mono); rc=$?
+eq "  a one-letter name is still a valid identifier -> exit 0" "$rc" "0"
+rm -rf "$r"
+r=$(mkfixture "feature/x" "main" '.qa_agent.token_env = ""'); out=$(run_preflight "$r" 73 mono); rc=$?
+eq "  empty token_env (file only) -> exit 0" "$rc" "0"
+rm -rf "$r"
+r=$(mkfixture "feature/x" "main"); out=$(run_preflight "$r" 73 mono); note_scratch "$out"
 
 # approval_eligible: round-based and tiny-relax paths, plus the negative case.
 # It used to be computed by the model at spawn time; when it was omitted the
@@ -3741,6 +3766,7 @@ mkgate() {  # $1 = jq filter over the base preflight.json -> echoes root dir
   # parser.
   cat > "$bin/glab" <<STUB
 #!/usr/bin/env bash
+[ "\${GITLAB_TOKEN:-}" = badtok ] && exit 1   # the forge rejects a token that does not work here
 ST="\${GATE_CI_STATUS:-success}"
 SHA="\${GATE_CI_SHA:-$head}"
 case "\$*" in
@@ -3881,6 +3907,230 @@ eq "no forge CLI reachable -> refuse" "$(jq -r '.decision' <<<"$out")" "refuse"
 eq "  ...and says unevaluable, not failed" \
    "$(jq -r '[.reasons[]|select(.state=="unevaluable")]|length >= 1' <<<"$out")" "true"
 rm -rf "$g"
+
+# A token_env name is data. eval or ${!name} would run a `$(...)` inside it; the
+# payload is an array subscript because that is where BOTH forms evaluate it
+# (a bare `X$(...)` merely errors, and a canary test using it can never go red).
+g=$(mkgate); cn="$g/canary"
+jq --arg n "a[\$(touch $cn)]" '.qa_token_env = $n' "$g/scratch/preflight.json" > "$g/pf" && mv "$g/pf" "$g/scratch/preflight.json"
+out=$(run_gate "$g" --round-blocking false); rc=$?
+eq "gate: token_env holding \$(...) is not executed" "$([ -e "$cn" ] && echo EXECUTED || echo inert)" "inert"
+eq "  ...and the gate still answers"                 "$(jq -r '.decision' <<<"$out")" "approve"
+rm -rf "$g"
+
+# An unverified token is refused on the qa-token check, and is NOT sent to the
+# forge: the CI reason must report what CI actually did, not "unevaluable".
+g=$(mkgate); echo badtok > "$g/tok"
+jq --arg f "$g/tok" '.qa_token_ok = false | .qa_token_file = $f' "$g/scratch/preflight.json" > "$g/pf" && mv "$g/pf" "$g/scratch/preflight.json"
+out=$( cd "$g/repo" && env -u GATE_TEST_TOKEN PATH="$g/bin:$PATH" QA_FORGE=gitlab \
+   bash "$g/plugin/gate-approve.sh" "$g/scratch" --round-blocking false 2>/dev/null )
+eq "gate: unverified token -> refuse on qa-token" \
+   "$(jq -r '[.reasons[]|select(.check=="qa-token" and .state=="fail")]|length' <<<"$out")" "1"
+eq "  ...but CI is still read (pass), not unevaluable" \
+   "$(jq -r '.reasons[]|select(.check=="ci")|.state' <<<"$out")" "pass"
+rm -rf "$g"
+
+# A trailing value flag is a usage error (exit 2), not an infinite loop. The alarm
+# turns a hang into rc 142, so a regression fails instead of stalling the suite.
+g=$(mkgate)
+for fl in --round-blocking --schema-ack --deferred-exit --deferred-note-url; do
+  ( cd "$g/repo" && env PATH="$g/bin:$PATH" QA_FORGE=gitlab \
+      perl -e 'alarm 5; exec @ARGV' bash "$g/plugin/gate-approve.sh" "$g/scratch" "$fl" >/dev/null 2>&1 ); rc=$?
+  eq "gate: trailing $fl -> exit 2, no hang" "$rc" "2"
+done
+rm -rf "$g"
+d=$(mktemp -d)
+for fl in --summary --decisions --contract-all-pass --note --posted --note-url; do
+  ( perl -e 'alarm 5; exec @ARGV' bash "$REPO_SRC/lib/round-return.sh" "$d" "$fl" >/dev/null 2>&1 ); rc=$?
+  eq "round-return: trailing $fl -> exit 2, no hang" "$rc" "2"
+done
+for fl in --scratch --reviewer --output; do
+  ( perl -e 'alarm 5; exec @ARGV' bash "$REPO_SRC/lib/llm-reviewer.sh" "$fl" >/dev/null 2>&1 ); rc=$?
+  eq "llm-reviewer: trailing $fl -> exit 64, no hang" "$rc" "64"
+done
+rm -rf "$d"
+
+# ===========================================================================
+# lib/ci-wait.sh — wait for CI on the MR's CURRENT head
+#
+# The property under test: only a terminal verdict on the commit the remote
+# branch points at NOW ends the wait with 0 or 1. A pipeline for any other SHA,
+# no pipeline, or an unreadable answer is exit 2 at the deadline — never success.
+# A real bare remote backs `ls-remote`; `glab` is stubbed one layer down, as above.
+# ===========================================================================
+echo "[ci-wait.sh — CI verdict on the current head only]"
+
+mkciwait() {  # echoes root dir; root/repo is a clone whose origin has feature/x
+  local root; root=$(mktemp -d)
+  local S="$root/scratch" bin="$root/bin" plug="$root/plugin"
+  mkdir -p "$S" "$bin" "$plug"
+  cp "$REPO_SRC/lib/ci-wait.sh" "$REPO_SRC/lib/forge.sh" "$REPO_SRC/lib/forge-gitlab.sh" "$REPO_SRC/lib/forge-github.sh" "$plug/"
+  git init -q --bare "$root/origin.git"
+  git init -q -b feature/x "$root/repo"
+  git -C "$root/repo" config user.email t@t.t; git -C "$root/repo" config user.name t
+  echo x > "$root/repo/a"; git -C "$root/repo" add a; git -C "$root/repo" commit -qm init
+  git -C "$root/repo" remote add origin "$root/origin.git"
+  git -C "$root/repo" push -q origin feature/x
+  local head; head=$(git -C "$root/repo" rev-parse HEAD)
+  jq -n --arg t "$root/repo" --arg h "$head" '{
+      mr: 7, project: "grp/proj", remote: "origin", target_abs: $t,
+      source_branch: "feature/x", sync: { head_sha: $h }, qa_token_ok: true,
+      qa_token_env: "CIW_TEST_TOKEN", qa_token_file: "/nonexistent"
+    }' > "$S/preflight.json"
+  # CIW_SEQ, when set, is a file of statuses consumed one per probe (the last one
+  # repeats), so a case can prove the script actually polls. CIW_TOKLOG records the
+  # token each call received; CIW_FAIL makes the CLI itself fail. CIW_SHA may be
+  # set EMPTY, to model a forge answer that names no commit.
+  cat > "$bin/glab" <<'STUB'
+#!/usr/bin/env bash
+[ -n "${CIW_TOKLOG:-}" ] && printf '%s\n' "${GITLAB_TOKEN:-<none>}" >> "$CIW_TOKLOG"
+[ -n "${CIW_FAIL:-}" ] && exit 1
+[ "${GITLAB_TOKEN:-}" = badtok ] && exit 1   # the forge rejects a token that does not work here
+# CIW_ON_CALL: a script run once, on the first probe, to move the remote mid-wait.
+if [ -n "${CIW_ON_CALL:-}" ] && [ -f "$CIW_ON_CALL" ]; then bash "$CIW_ON_CALL"; rm -f "$CIW_ON_CALL"; fi
+ST="${CIW_STATUS:-success}"
+if [ -n "${CIW_SEQ:-}" ]; then
+  ST=$(head -1 "$CIW_SEQ"); [ "$(wc -l < "$CIW_SEQ")" -gt 1 ] && sed -i.bak 1d "$CIW_SEQ"
+fi
+# CIW_SHA_FROM: report whatever the origin's feature/x points at right now.
+if [ -n "${CIW_SHA_FROM:-}" ]; then SHA=$(git -C "$CIW_SHA_FROM" rev-parse refs/heads/feature/x)
+else SHA="${CIW_SHA?}"; fi
+case "$*" in
+  *"merge_requests/7"*)
+      if [ "$ST" = "none" ]; then jq -nc --arg s "$SHA" '{sha:$s}'
+      else jq -nc --arg t "$ST" --arg s "$SHA" '{head_pipeline:{status:$t,sha:$s},sha:$s}'; fi ;;
+  *)  echo '{}' ;;
+esac
+STUB
+  # gh: the GitHub backend's NATIVE payloads — the PR's head.sha, then check-runs.
+  cat > "$bin/gh" <<'STUB'
+#!/usr/bin/env bash
+[ -n "${CIW_TOKLOG:-}" ] && printf '%s\n' "${GH_TOKEN:-<none>}" >> "$CIW_TOKLOG"
+SHA="${CIW_SHA?}"
+case "${CIW_STATUS:-success}" in
+  success) RUNS='[{"status":"completed","conclusion":"success"}]' ;;
+  failed)  RUNS='[{"status":"completed","conclusion":"failure"}]' ;;
+  *)       RUNS='[{"status":"in_progress","conclusion":null}]' ;;
+esac
+case "$*" in
+  *"pulls/7"*)                  jq -nc --arg s "$SHA" '{head:{sha:$s}}' ;;
+  *"commits/$SHA/check-runs"*)  jq -nc --argjson r "$RUNS" '{check_runs:$r}' ;;
+  *)                            echo '{}' ;;
+esac
+STUB
+  chmod +x "$bin/glab" "$bin/gh"
+  echo "$root"
+}
+run_ciwait() { local root="$1"; shift  # remaining args: env assignments, then -- flags
+  local envs=(); while [ $# -gt 0 ] && [ "$1" != "--" ]; do envs+=("$1"); shift; done
+  [ "${1:-}" = "--" ] && shift
+  env PATH="$root/bin:$PATH" QA_FORGE=gitlab CIW_TEST_TOKEN=tok "${envs[@]}" \
+      bash "$root/plugin/ci-wait.sh" "$root/scratch" --interval 0 "$@" 2>/dev/null; }
+
+c=$(mkciwait); h=$(git -C "$c/repo" rev-parse HEAD)
+out=$(run_ciwait "$c" CIW_SHA="$h" -- --timeout 0); rc=$?
+eq "CI green on the current head -> exit 0"   "$rc" "0"
+eq "  ...state success, matches_head true"    "$(jq -r '"\(.state) \(.matches_head)"' <<<"$out")" "success true"
+out=$(run_ciwait "$c" CIW_SHA="$h" CIW_STATUS=failed -- --timeout 0); rc=$?
+eq "CI failed on the current head -> exit 1"  "$rc" "1"
+out=$(run_ciwait "$c" CIW_SHA="$h" CIW_STATUS=canceled -- --timeout 0); rc=$?
+eq "pipeline cancelled -> exit 1"             "$rc" "1"
+eq "  ...reported as did-not-run, not failed" "$(jq -r '.state' <<<"$out")" "did-not-run"
+out=$(run_ciwait "$c" CIW_SHA="$h" CIW_STATUS=running -- --timeout 0); rc=$?
+eq "still running at the deadline -> exit 2"  "$rc" "2"
+out=$(run_ciwait "$c" CIW_SHA="$h" CIW_STATUS=none -- --timeout 0); rc=$?
+eq "no pipeline at all -> exit 2, not a pass" "$rc" "2"
+# Polls until terminal: running, running, success.
+printf 'running\nrunning\nsuccess\n' > "$c/seq"
+out=$(run_ciwait "$c" CIW_SHA="$h" CIW_SEQ="$c/seq" -- --timeout 30); rc=$?
+eq "running then success -> keeps polling, exit 0" "$rc" "0"
+eq "  ...every queued status was consumed"          "$(cat "$c/seq")" "success"
+
+# The head MOVES after preflight (a Step 3C fix push). The verdict must be about
+# the new head, which preflight.json's sync.head_sha does not know.
+echo fix > "$c/repo/fix"; git -C "$c/repo" add fix; git -C "$c/repo" commit -qm fix
+git -C "$c/repo" push -q origin feature/x
+h2=$(git -C "$c/repo" rev-parse HEAD)
+out=$(run_ciwait "$c" CIW_SHA="$h" -- --timeout 0); rc=$?
+eq "green only on the pre-fix head -> exit 2"     "$rc" "2"
+eq "  ...matches_head false, head is the new SHA" "$(jq -r '"\(.matches_head) \(.head_sha)"' <<<"$out")" "false $h2"
+out=$(run_ciwait "$c" CIW_SHA="$h2" -- --timeout 0); rc=$?
+eq "green on the new head -> exit 0"              "$rc" "0"
+out=$(run_ciwait "$c" CIW_SHA="$h2" -- --timeout nope); rc=$?
+eq "malformed --timeout -> exit 5"                "$rc" "5"
+# A trailing value flag must be a usage error, not an infinite loop. The alarm
+# turns a hang into rc 142 so a regression fails instead of stalling the suite.
+for fl in --timeout --interval; do
+  ( env PATH="$c/bin:$PATH" QA_FORGE=gitlab CIW_SHA="$h2" \
+      perl -e 'alarm 5; exec @ARGV' bash "$c/plugin/ci-wait.sh" "$c/scratch" "$fl" >/dev/null 2>&1 ); rc=$?
+  eq "trailing $fl with no value -> exit 5, no hang" "$rc" "5"
+done
+
+# The head moves on the REMOTE only — pushed from another clone, the local one
+# untouched. Only ls-remote can see it; a local rev-parse would still say $h2.
+git clone -q "$c/origin.git" "$c/other" 2>/dev/null
+git -C "$c/other" config user.email t@t.t; git -C "$c/other" config user.name t
+git -C "$c/other" checkout -q feature/x
+echo more > "$c/other/more"; git -C "$c/other" add more; git -C "$c/other" commit -qm more
+git -C "$c/other" push -q origin feature/x
+h3=$(git -C "$c/other" rev-parse HEAD)
+out=$(run_ciwait "$c" CIW_SHA="$h2" -- --timeout 0); rc=$?
+eq "green on the LOCAL head, remote moved on -> exit 2" "$rc" "2"
+eq "  ...head_sha is the remote's, not the clone's"     "$(jq -r '.head_sha' <<<"$out")" "$h3"
+
+# The head moves DURING the wait. CI reports the new commit throughout; only a
+# script that re-reads the remote on every probe ever sees them agree. A single
+# ls-remote before the loop would hold the old head and time out with exit 2.
+printf '%s\n' "git -C '$c/other' commit -q --allow-empty -m mid && git -C '$c/other' push -q origin feature/x" > "$c/oncall"
+printf 'running\nsuccess\n' > "$c/seq"
+out=$(run_ciwait "$c" CIW_SHA_FROM="$c/origin.git" CIW_ON_CALL="$c/oncall" CIW_SEQ="$c/seq" -- --timeout 5); rc=$?
+h4=$(git -C "$c/other" rev-parse HEAD)
+eq "head moves mid-wait, CI green on the new head -> exit 0" "$rc" "0"
+eq "  ...the move really happened, and head_sha is the new one" \
+   "$( [ "$h4" != "$h3" ] && jq -r '.head_sha' <<<"$out")" "$h4"
+h3=$h4
+
+# The forge CLI fails outright: no verdict, so exit 2 — never a pass.
+out=$(run_ciwait "$c" CIW_SHA="$h3" CIW_FAIL=1 -- --timeout 0); rc=$?
+eq "forge CLI fails -> exit 2"                      "$rc" "2"
+eq "  ...state unknown"                             "$(jq -r '.state' <<<"$out")" "unknown"
+
+# Token resolution: env first, then the file; the name is data, never evaluated.
+echo filetok > "$c/tokfile"
+jq --arg f "$c/tokfile" '.qa_token_file = $f' "$c/scratch/preflight.json" > "$c/pf" && mv "$c/pf" "$c/scratch/preflight.json"
+run_ciwait "$c" CIW_SHA="$h3" CIW_TOKLOG="$c/tok1" -- --timeout 0 >/dev/null
+eq "token: the env var wins over the file"   "$(sort -u "$c/tok1")" "tok"
+run_ciwait "$c" CIW_SHA="$h3" CIW_TOKLOG="$c/tok2" CIW_TEST_TOKEN= -- --timeout 0 >/dev/null
+eq "token: empty env var falls back to the file" "$(sort -u "$c/tok2")" "filetok"
+jq --arg n "a[\$(touch $c/canary)]" '.qa_token_env = $n' "$c/scratch/preflight.json" > "$c/pf" && mv "$c/pf" "$c/scratch/preflight.json"
+out=$(run_ciwait "$c" CIW_SHA="$h3" CIW_TOKLOG="$c/tok3" -- --timeout 0); rc=$?
+eq "token_env holding \$(...) is not executed" "$([ -e "$c/canary" ] && echo EXECUTED || echo inert)" "inert"
+eq "  ...and resolution falls through to the file, rc 0" "$rc $(sort -u "$c/tok3")" "0 filetok"
+# A token preflight did NOT verify (a GitLab token on a GitHub PR, say) is never
+# sent: the probe uses the operator's own CLI auth and still reads the verdict.
+echo badtok > "$c/tokfile"
+jq '.qa_token_ok = false | .qa_token_env = "CIW_TEST_TOKEN"' "$c/scratch/preflight.json" > "$c/pf" && mv "$c/pf" "$c/scratch/preflight.json"
+out=$(run_ciwait "$c" CIW_SHA="$h3" CIW_TOKLOG="$c/tok4" CIW_TEST_TOKEN= -- --timeout 0); rc=$?
+eq "unverified token (qa_token_ok=false) is not sent"   "$(sort -u "$c/tok4")" "<none>"
+eq "  ...and the verdict is still read: exit 0"         "$rc" "0"
+jq '.qa_token_ok = true' "$c/scratch/preflight.json" > "$c/pf" && mv "$c/pf" "$c/scratch/preflight.json"
+echo filetok > "$c/tokfile"
+
+# GitHub: the same verdict from the other backend's native payloads.
+out=$(run_ciwait "$c" QA_FORGE=github CIW_SHA="$h3" -- --timeout 0); rc=$?
+eq "github: check-runs green on the head -> exit 0" "$rc" "0"
+out=$(run_ciwait "$c" QA_FORGE=github CIW_SHA="$h3" CIW_STATUS=failed -- --timeout 0); rc=$?
+eq "github: a failed check-run -> exit 1"            "$rc" "1"
+out=$(run_ciwait "$c" QA_FORGE=github CIW_SHA="$h2" -- --timeout 0); rc=$?
+eq "github: green on a stale head -> exit 2"        "$rc" "2"
+
+# The head is unreadable (branch deleted) and the forge names no commit: two
+# empty SHAs are equal strings, and must not compare as "CI ran on the head".
+git -C "$c/other" push -q origin --delete feature/x
+out=$(run_ciwait "$c" CIW_SHA= -- --timeout 0); rc=$?
+eq "unreadable head + forge names no sha -> exit 2" "$rc" "2"
+eq "  ...matches_head false"                        "$(jq -r '.matches_head' <<<"$out")" "false"
+rm -rf "$c"
 
 # ===========================================================================
 # The SAST helper gets an ABSOLUTE target path

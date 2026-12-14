@@ -48,10 +48,10 @@ PF="$S/preflight.json"
 ROUND_BLOCKING=""; SCHEMA_ACK=""; DEFERRED_EXIT="false"; DEFERRED_URL=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --round-blocking)    ROUND_BLOCKING="${2:-}"; shift 2 ;;
-    --schema-ack)        SCHEMA_ACK="${2:-}"; shift 2 ;;
-    --deferred-exit)     DEFERRED_EXIT="${2:-}"; shift 2 ;;
-    --deferred-note-url) DEFERRED_URL="${2:-}"; shift 2 ;;
+    --round-blocking)    ROUND_BLOCKING="${2:-}"; shift 2 || die_usage "$1 needs a value" ;;
+    --schema-ack)        SCHEMA_ACK="${2:-}"; shift 2 || die_usage "$1 needs a value" ;;
+    --deferred-exit)     DEFERRED_EXIT="${2:-}"; shift 2 || die_usage "$1 needs a value" ;;
+    --deferred-note-url) DEFERRED_URL="${2:-}"; shift 2 || die_usage "$1 needs a value" ;;
     *) die_usage "unknown flag: $1" ;;
   esac
 done
@@ -111,9 +111,16 @@ fi
 # Resolve the token the way preflight documents: env FIRST, then file. Given only
 # the file, an env-only token resolves empty -- and an empty token is exactly the
 # self-approval fallback. We need it here to PROBE, not to approve.
+# Only a token preflight VERIFIED is sent: an unverified one fails every probe,
+# so CI and approvers would read as unevaluable when the operator's own CLI auth
+# could have read them. The qa-token check above already refuses in that case;
+# this keeps the other reasons truthful.
+# printenv, never eval or ${!name}: the name is config data, and both of those
+# execute a `$(...)` embedded in it.
 QA_TOKEN=""
+[ "$QA_TOKEN_OK" = "true" ] || { QA_TOKEN_ENV=""; QA_TOKEN_FILE=""; }
 if [ -n "$QA_TOKEN_ENV" ]; then
-  eval "QA_TOKEN=\${$QA_TOKEN_ENV:-}"
+  QA_TOKEN=$(printenv "$QA_TOKEN_ENV" 2>/dev/null || true)
 fi
 if [ -z "$QA_TOKEN" ] && [ -n "$QA_TOKEN_FILE" ]; then
   _tf="${QA_TOKEN_FILE/#\~/$HOME}"

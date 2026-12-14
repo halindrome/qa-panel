@@ -27,9 +27,9 @@ S="" NAME="" OUTPUT="" SKIP_CONTRACT=false
 usage() { echo "usage: llm-reviewer.sh --scratch <dir> --reviewer <name> --output <path> [--skip-contract]" >&2; exit 64; }
 while [ $# -gt 0 ]; do
   case "$1" in
-    --scratch)       S="${2:-}"; shift 2 ;;
-    --reviewer)      NAME="${2:-}"; shift 2 ;;
-    --output)        OUTPUT="${2:-}"; shift 2 ;;
+    --scratch)       S="${2:-}"; shift 2 || usage ;;
+    --reviewer)      NAME="${2:-}"; shift 2 || usage ;;
+    --output)        OUTPUT="${2:-}"; shift 2 || usage ;;
     --skip-contract) SKIP_CONTRACT=true; shift ;;
     *) usage ;;
   esac
