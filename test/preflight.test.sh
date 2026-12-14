@@ -304,6 +304,9 @@ git -C "$r/repo" reset -q --hard HEAD~1
 out=$(run_preflight "$r" 73 mono); rc=$?
 note_scratch "$out"; eq "stale local branch -> exit 0" "$rc" "0"
 eq "  HEAD fast-forwarded to the MR head" "$(git -C "$r/repo" rev-parse HEAD)" "$mr_head"
+# The post-sync head, not the stale tip it started from: only a case where sync
+# MOVES HEAD can tell those apart.
+eq "  sync.head_sha is the fast-forwarded head" "$(jq -r '.sync.head_sha' <<<"$out")" "$mr_head"
 rm -rf "$r"
 # (f) local branch DIVERGED from the MR head: never guessed at.
 r=$(mkfixture "feature/x" "main")
@@ -342,6 +345,7 @@ out=$(run_preflight "$r" 73 mono); rc=$?
 note_scratch "$out"; eq "narrowed refspec, local ahead -> exit 0" "$rc" "0"
 eq "  the local commit reached the remote" \
    "$(git -C "$r/repo" ls-remote origin refs/heads/feature/x | awk '{print $1}')" "$(git -C "$r/repo" rev-parse HEAD)"
+eq "  sync.head_sha is the pushed head" "$(jq -r '.sync.head_sha' <<<"$out")" "$(git -C "$r/repo" rev-parse HEAD)"
 rm -rf "$r"
 # (i) the MR head moves between the push and the final check: only the post-push
 # HEAD == MR-head assertion can see it, so this case reaches that block alone.
