@@ -334,7 +334,7 @@ cfg_bool() {   # $1 = jq path, $2 = default when the key is absent
 MIN_CLEAN_ROUND=$(jq -r '.qa_agent.approval.min_clean_round // 2' "$BB")
 # A config error, not a fallback: guessing a value here could relax approval.
 case "$MIN_CLEAN_ROUND" in
-  ''|*[!0-9]*|0) die_usage "qa_agent.approval.min_clean_round must be an integer >= 1, got: $MIN_CLEAN_ROUND" ;;
+  ''|*[!0-9]*|0*) die_usage "qa_agent.approval.min_clean_round must be an integer >= 1, got: $MIN_CLEAN_ROUND" ;;
 esac
 TINY_RELAX=$(cfg_bool '.qa_agent.approval.tiny_mr_relax_to_round_1' true)
 
