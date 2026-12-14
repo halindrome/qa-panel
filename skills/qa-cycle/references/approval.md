@@ -49,7 +49,10 @@ approval:
    . "${CLAUDE_PLUGIN_ROOT}/lib/forge.sh"
    forge_init "$(git remote get-url "$REMOTE")" "${CLAUDE_PLUGIN_ROOT}/lib"
 
-   APPROVERS=$(forge_approvers "$PROJECT" "$MR_NUMBER" "$QA_TOKEN") || {
+   # Only a verified token: an unverified one fails the read, and the gate then
+   # reports "could not read" instead of whether a human approved.
+   APPROVERS=$(forge_approvers "$PROJECT" "$MR_NUMBER" \
+       "$([ "$QA_TOKEN_OK" = "true" ] && printf '%s' "$QA_TOKEN")") || {
      # A FAILED probe is not "nobody approved". Treat it as unknown and STOP —
      # this gate exists to require a human, so an unreadable answer must never
      # resolve to "proceed".

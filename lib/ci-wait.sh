@@ -60,9 +60,13 @@ done
 [ -d "$TARGET_ABS" ] || die "target_abs is not a directory: $TARGET_ABS"
 
 # Same token resolution as gate-approve.sh: env first, then file. Used only to read.
+# Only a token preflight VERIFIED (qa_token_ok) is sent: an unverified one (e.g. a
+# GitLab token on a GitHub PR) fails every probe, and ci-wait would wait out its
+# whole timeout for a verdict it could have read with the operator's own CLI auth.
 # printenv, never ${!name} or eval: the name is config data, and both of those
 # execute a `$(...)` embedded in it.
 QA_TOKEN=""
+[ "$(pf '.qa_token_ok')" = "true" ] || { QA_TOKEN_ENV=""; QA_TOKEN_FILE=""; }
 [ -n "$QA_TOKEN_ENV" ] && QA_TOKEN=$(printenv "$QA_TOKEN_ENV" 2>/dev/null || true)
 if [ -z "$QA_TOKEN" ] && [ -n "$QA_TOKEN_FILE" ]; then
   _tf="${QA_TOKEN_FILE/#\~/$HOME}"

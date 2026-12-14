@@ -3766,6 +3766,7 @@ mkgate() {  # $1 = jq filter over the base preflight.json -> echoes root dir
   # parser.
   cat > "$bin/glab" <<STUB
 #!/usr/bin/env bash
+[ "\${GITLAB_TOKEN:-}" = badtok ] && exit 1   # the forge rejects a token that does not work here
 ST="\${GATE_CI_STATUS:-success}"
 SHA="\${GATE_CI_SHA:-$head}"
 case "\$*" in
@@ -3917,6 +3918,18 @@ eq "gate: token_env holding \$(...) is not executed" "$([ -e "$cn" ] && echo EXE
 eq "  ...and the gate still answers"                 "$(jq -r '.decision' <<<"$out")" "approve"
 rm -rf "$g"
 
+# An unverified token is refused on the qa-token check, and is NOT sent to the
+# forge: the CI reason must report what CI actually did, not "unevaluable".
+g=$(mkgate); echo badtok > "$g/tok"
+jq --arg f "$g/tok" '.qa_token_ok = false | .qa_token_file = $f' "$g/scratch/preflight.json" > "$g/pf" && mv "$g/pf" "$g/scratch/preflight.json"
+out=$( cd "$g/repo" && env -u GATE_TEST_TOKEN PATH="$g/bin:$PATH" QA_FORGE=gitlab \
+   bash "$g/plugin/gate-approve.sh" "$g/scratch" --round-blocking false 2>/dev/null )
+eq "gate: unverified token -> refuse on qa-token" \
+   "$(jq -r '[.reasons[]|select(.check=="qa-token" and .state=="fail")]|length' <<<"$out")" "1"
+eq "  ...but CI is still read (pass), not unevaluable" \
+   "$(jq -r '.reasons[]|select(.check=="ci")|.state' <<<"$out")" "pass"
+rm -rf "$g"
+
 # A trailing value flag is a usage error (exit 2), not an infinite loop. The alarm
 # turns a hang into rc 142, so a regression fails instead of stalling the suite.
 g=$(mkgate)
@@ -3961,7 +3974,7 @@ mkciwait() {  # echoes root dir; root/repo is a clone whose origin has feature/x
   local head; head=$(git -C "$root/repo" rev-parse HEAD)
   jq -n --arg t "$root/repo" --arg h "$head" '{
       mr: 7, project: "grp/proj", remote: "origin", target_abs: $t,
-      source_branch: "feature/x", sync: { head_sha: $h },
+      source_branch: "feature/x", sync: { head_sha: $h }, qa_token_ok: true,
       qa_token_env: "CIW_TEST_TOKEN", qa_token_file: "/nonexistent"
     }' > "$S/preflight.json"
   # CIW_SEQ, when set, is a file of statuses consumed one per probe (the last one
@@ -3972,6 +3985,7 @@ mkciwait() {  # echoes root dir; root/repo is a clone whose origin has feature/x
 #!/usr/bin/env bash
 [ -n "${CIW_TOKLOG:-}" ] && printf '%s\n' "${GITLAB_TOKEN:-<none>}" >> "$CIW_TOKLOG"
 [ -n "${CIW_FAIL:-}" ] && exit 1
+[ "${GITLAB_TOKEN:-}" = badtok ] && exit 1   # the forge rejects a token that does not work here
 # CIW_ON_CALL: a script run once, on the first probe, to move the remote mid-wait.
 if [ -n "${CIW_ON_CALL:-}" ] && [ -f "$CIW_ON_CALL" ]; then bash "$CIW_ON_CALL"; rm -f "$CIW_ON_CALL"; fi
 ST="${CIW_STATUS:-success}"
@@ -4092,6 +4106,15 @@ jq --arg n "a[\$(touch $c/canary)]" '.qa_token_env = $n' "$c/scratch/preflight.j
 out=$(run_ciwait "$c" CIW_SHA="$h3" CIW_TOKLOG="$c/tok3" -- --timeout 0); rc=$?
 eq "token_env holding \$(...) is not executed" "$([ -e "$c/canary" ] && echo EXECUTED || echo inert)" "inert"
 eq "  ...and resolution falls through to the file, rc 0" "$rc $(sort -u "$c/tok3")" "0 filetok"
+# A token preflight did NOT verify (a GitLab token on a GitHub PR, say) is never
+# sent: the probe uses the operator's own CLI auth and still reads the verdict.
+echo badtok > "$c/tokfile"
+jq '.qa_token_ok = false | .qa_token_env = "CIW_TEST_TOKEN"' "$c/scratch/preflight.json" > "$c/pf" && mv "$c/pf" "$c/scratch/preflight.json"
+out=$(run_ciwait "$c" CIW_SHA="$h3" CIW_TOKLOG="$c/tok4" CIW_TEST_TOKEN= -- --timeout 0); rc=$?
+eq "unverified token (qa_token_ok=false) is not sent"   "$(sort -u "$c/tok4")" "<none>"
+eq "  ...and the verdict is still read: exit 0"         "$rc" "0"
+jq '.qa_token_ok = true' "$c/scratch/preflight.json" > "$c/pf" && mv "$c/pf" "$c/scratch/preflight.json"
+echo filetok > "$c/tokfile"
 
 # GitHub: the same verdict from the other backend's native payloads.
 out=$(run_ciwait "$c" QA_FORGE=github CIW_SHA="$h3" -- --timeout 0); rc=$?
