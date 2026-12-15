@@ -569,13 +569,18 @@ TARGET_WORKTREE=$(jq -r --arg t "$TARGET" '.targets[$t].worktree == true' "$BB")
 CHECKOUT_ABS="$TARGET_ABS"
 if [ "$TARGET_WORKTREE" = "true" ]; then
   QA_WORKTREE="$QA_SCRATCH/wt"
-  QA_WORKTREE_FRESH=false
+  # Written once the tree first reaches the MR head. Until then it still sits at
+  # the checkout's HEAD, whose local commits are not MR work, so the
+  # unpushed-commit check below must not run on it.
+  QA_WORKTREE_MOVED="$QA_SCRATCH/wt.moved"
   if [ ! -e "$QA_WORKTREE/.git" ]; then
-    QA_WORKTREE_FRESH=true
+    rm -f "$QA_WORKTREE_MOVED"
     git -C "$CHECKOUT_ABS" worktree prune 2>/dev/null   # registrations whose dir is gone
     wt_out=$(git -C "$CHECKOUT_ABS" worktree add -q --detach "$QA_WORKTREE" 2>&1) \
       || die_internal "could not create the round's worktree at '$QA_WORKTREE': $wt_out"
   fi
+  QA_WORKTREE_FRESH=false
+  [ -e "$QA_WORKTREE_MOVED" ] || QA_WORKTREE_FRESH=true
   # Physical path: /tmp is a symlink on macOS, and CMM names a project from the
   # resolved path, so a symlinked one would never match its own index.
   QA_WORKTREE_ROOT="$(cd "$QA_WORKTREE" && pwd -P)"
@@ -782,7 +787,12 @@ if [ "$SYNC_FAILED" != "true" ]; then
     # held by this branch's tracking ref (its reflog): a force-pushed MR moves the
     # ref off the old head, and that old head was published, so it is not work to
     # save. Without the reflog every force-push would refuse here.
-    if (cd "$TARGET_ABS" && git status --porcelain --untracked-files=no 2>/dev/null | grep -q .); then
+    # stdout only: a successful status can still warn on stderr (autocrlf), and
+    # that is not an uncommitted change.
+    if ! _dirty=$(cd "$TARGET_ABS" && git status --porcelain --untracked-files=no 2>/dev/null); then
+      SYNC_FAILED=true
+      SYNC_REASON="could not tell whether the round's worktree $TARGET_ABS has uncommitted changes (git status failed there), so it was not moved."
+    elif [ -n "$_dirty" ]; then
       SYNC_FAILED=true
       SYNC_REASON="the round's worktree $TARGET_ABS has uncommitted changes. Commit and push them, or discard them, then re-run."
     elif [ "$QA_WORKTREE_FRESH" != "true" ] \
@@ -794,8 +804,11 @@ if [ "$SYNC_FAILED" != "true" ]; then
       SYNC_FAILED=true
       SYNC_REASON="the round's worktree $TARGET_ABS holds commits not on $REMOTE ($(printf '%s\n' "$_unpub" | grep -c .) of them, newest $(printf '%s\n' "$_unpub" | awk 'NR==1{print substr($0,1,12)}')). Push them with 'git -C $TARGET_ABS push $REMOTE HEAD:refs/heads/$SOURCE_BRANCH', or discard them, then re-run."
     else
-      co=$(cd "$TARGET_ABS" && git checkout -q --detach "$REMOTE/$SOURCE_BRANCH" 2>&1) \
-        || { SYNC_FAILED=true; SYNC_REASON="could not move the round's worktree to $REMOTE/$SOURCE_BRANCH: $co"; }
+      if co=$(cd "$TARGET_ABS" && git checkout -q --detach "$REMOTE/$SOURCE_BRANCH" 2>&1); then
+        : > "$QA_WORKTREE_MOVED"
+      else
+        SYNC_FAILED=true; SYNC_REASON="could not move the round's worktree to $REMOTE/$SOURCE_BRANCH: $co"
+      fi
     fi
   else
     ff_out=$(cd "$TARGET_ABS" && git merge --ff-only "$REMOTE/$SOURCE_BRANCH" 2>&1) || {

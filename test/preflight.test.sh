@@ -705,6 +705,21 @@ eq "dirty tree -> exit 4"                    "$rc" "4"
 eq "  edit kept"                             "$(tail -n1 "$wt/base.txt")" "dirty"
 rm -rf "$sroot5" "$r" "$(dirname "$pub")"
 
+# A first round that fails after creating the tree but before moving it leaves the
+# tree at the CHECKOUT's HEAD. Its local commits are not MR work: the next round
+# must move the tree, not refuse and advise pushing them onto the MR branch.
+r=$(mkfixture "feature/x" "main" '.targets.mono.worktree = true')
+git -C "$r/repo" -c user.email=t@t.t -c user.name=t commit -q --allow-empty -m local-only
+sroot7=$(mktemp -d)
+mv "$r/remote.git" "$r/remote.gone"
+QA_CYCLE_SCRATCH_ROOT="$sroot7" run_preflight "$r" 73 mono >/dev/null; rc=$?
+eq "first round fails before the move -> exit 4" "$rc" "4"
+mv "$r/remote.gone" "$r/remote.git"
+out=$(QA_CYCLE_SCRATCH_ROOT="$sroot7" run_preflight "$r" 73 mono); rc=$?
+eq "  next round moves the unmoved tree -> exit 0" "$rc" "0"
+eq "  tree is at the MR head"                "$(git -C "$(jq -r '.target_abs' <<<"$out")" rev-parse HEAD)" "$(git -C "$r/remote.git" rev-parse feature/x)"
+rm -rf "$sroot7" "$r"
+
 # A plain monorepo's SUBDIRECTORY target: the tree is of the whole repo, so
 # target_abs must be that subdirectory inside it (verify, SAST paths and fixes run
 # there), while CMM indexes the tree's ROOT and the lenses are told it is the MR's code.
