@@ -303,6 +303,20 @@ note_scratch "$out"; eq "broken remote -> exit 4" "$rc" "4"
 eq "  reason mentions fetch" "$(jq -r '.sync.reason|test("fetch")' <<<"$out")" "true"
 eq "  sync.head_sha empty: no verified head" "$(jq -r '.sync.head_sha' <<<"$out")" ""
 rm -rf "$r"
+# (d2) another fetch holds a ref lock (parallel rounds share one ref store): a lock
+# that clears is retried through; one that never clears still fails, naming it.
+r=$(mkfixture "feature/x" "main")
+git -C "$r/repo" update-ref -d refs/remotes/origin/main
+lock="$r/repo/.git/refs/remotes/origin/main.lock"; mkdir -p "${lock%/*}"; : > "$lock"
+( sleep 1.5; rm -f "$lock" ) &
+out=$(run_preflight "$r" 73 mono); rc=$?; wait
+eq "ref lock that clears -> retried, exit 0" "$rc" "0"
+eq "  sync.failed=false"                    "$(jq -r '.sync.failed' <<<"$out")" "false"
+git -C "$r/repo" update-ref -d refs/remotes/origin/main; : > "$lock"
+out=$(run_preflight "$r" 73 mono); rc=$?
+eq "ref lock that stays -> exit 4"          "$rc" "4"
+eq "  reason is git's lock error"           "$(jq -r '.sync.reason|test("cannot lock ref")' <<<"$out")" "true"
+rm -rf "$r"
 # (e) local branch BEHIND the MR head (a fix pushed from another worktree): sync
 # fast-forwards it, so the round reviews the MR head, not the stale local tip.
 r=$(mkfixture "feature/x" "main")
