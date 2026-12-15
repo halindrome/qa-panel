@@ -99,6 +99,33 @@ are **tags, not lens names**; each enables the lens beside it:
 | `ui` | `ui-styling` | design tokens and shared components, framework render rules, accessibility basics |
 | `perf` | `performance` | no material regression on hot paths or scaling dimensions |
 
+`worktree: true` (per target, default off) runs each MR's rounds in a detached worktree
+of the target's checkout, at `<qa_scratch>/wt`, instead of checking the MR branch out in
+the checkout itself. The checkout is never moved, and since the concurrent-round guard
+keys on the tree's path, rounds for several MRs on one target can run at once. Later
+rounds of the same MR reuse the tree. `preflight.json` reports the target inside the tree
+as `target_abs` (the same subdirectory, for a target that is one) and the configured
+checkout as `checkout_abs`; the statusline matches the round to the checkout. When codebase-memory-mcp is available, the
+tree (not the repo root) is what preflight indexes and names to the lenses as their CMM
+project, so the graph shows the MR's code: a full index on the first round (about 11 s for a
+42k-node repo), incremental afterwards. Verify runs in that fresh tree, so a
+target whose tests need installed dependencies must have a `verify.command` that installs
+them. Every round removes what earlier rounds on this checkout left once their MR is
+merged or closed (the tree, its CMM project, the scratch dir) and lists those MRs in
+`preflight.json` as `worktrees_removed`. A live round, an open MR, a dir another user
+owns, and a dir another cleanup holds locked are left alone silently. Anything else kept
+is named, with its reason, in a `worktree_kept` warning: for example an MR whose state
+cannot be read, or a tree holding work (uncommitted or untracked files, or commits that
+neither a remote nor the MR's head has). The removal is `lib/qa-cleanup.sh`, which callers such as a post-merge script run
+directly: `qa-cleanup.sh <scratch-dir>...` or `qa-cleanup.sh --sweep [--checkout <dir>]`
+(every `qa-cycle-*` dir under the scratch root, plain rounds included). It prints
+`{"removed":[…],"kept":[…]}`, never touches an open MR, and takes a per-dir lock, so a
+caller and preflight can run it at once. Do not also remove trees yourself. The tree stays detached at the MR head and never checks the branch out, so
+the author can keep the branch open in their own checkout or worktree; fixes are pushed
+with `git push <remote> HEAD:refs/heads/<branch>`. A force-pushed MR is followed. A tree
+holding uncommitted changes, or commits the remote never had, is not moved: preflight
+exits 4 and says which.
+
 The three core lenses — `contract-security`, `regression-edges`, `test-quality` — always
 run. Every lens's shipped text is generic; to teach a lens your project's own rules, see
 [`lenses`](#lenses--project-conventions-per-lens).

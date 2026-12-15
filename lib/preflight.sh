@@ -548,6 +548,52 @@ mkdir -p "$QA_SCRATCH" || die_internal "could not create scratch dir '$QA_SCRATC
 [ -w "$QA_SCRATCH" ] || die_internal "scratch dir '$QA_SCRATCH' is not writable"
 
 # ---------------------------------------------------------------------------
+# Opt-in per-MR worktree (targets.<t>.worktree: true)
+# ---------------------------------------------------------------------------
+# The round otherwise checks the MR branch out in the target's ONE checkout, so
+# rounds on the same target run one at a time (the gate below refuses a second)
+# and every round moves the operator's checkout. With this set, the round runs in
+# a detached worktree of that checkout under its own scratch dir: the checkout is
+# never touched, and two MRs on one target get two paths, which the gate allows.
+#
+# The swap happens HERE and nowhere earlier on purpose: config, the scratch hash
+# and the round history above stay keyed to the configured checkout, so round N+1
+# finds round N's scratch (and reuses its worktree). Running preflight FROM a
+# worktree instead does not work for a submodule: a linked worktree outside the
+# superproject has no superproject, so REPO_ROOT and with it the project config
+# (schema gate, lens tags, approval policy) would silently fall away.
+#
+# Verify runs in this fresh tree, so a target that needs installed dependencies
+# must have its verify.command install them.
+TARGET_WORKTREE=$(jq -r --arg t "$TARGET" '.targets[$t].worktree == true' "$BB")
+CHECKOUT_ABS="$TARGET_ABS"
+if [ "$TARGET_WORKTREE" = "true" ]; then
+  QA_WORKTREE="$QA_SCRATCH/wt"
+  # Written once the tree first reaches the MR head. Until then it still sits at
+  # the checkout's HEAD, whose local commits are not MR work, so the
+  # unpushed-commit check below must not run on it.
+  QA_WORKTREE_MOVED="$QA_SCRATCH/wt.moved"
+  if [ ! -e "$QA_WORKTREE/.git" ]; then
+    rm -f "$QA_WORKTREE_MOVED"
+    git -C "$CHECKOUT_ABS" worktree prune 2>/dev/null   # registrations whose dir is gone
+    wt_out=$(git -C "$CHECKOUT_ABS" worktree add -q --detach "$QA_WORKTREE" 2>&1) \
+      || die_internal "could not create the round's worktree at '$QA_WORKTREE': $wt_out"
+  fi
+  QA_WORKTREE_FRESH=false
+  [ -e "$QA_WORKTREE_MOVED" ] || QA_WORKTREE_FRESH=true
+  # Physical path: /tmp is a symlink on macOS, and CMM names a project from the
+  # resolved path, so a symlinked one would never match its own index.
+  QA_WORKTREE_ROOT="$(cd "$QA_WORKTREE" && pwd -P)"
+  # The tree is of the checkout's whole REPOSITORY. A target that is a
+  # subdirectory of it (a plain monorepo's `path: apps/api`) must stay that
+  # subdirectory in the tree, or verify, SAST paths and the fixes all run at the
+  # repo root. Empty for a repo root or a submodule's root.
+  _wt_prefix=$(git -C "$CHECKOUT_ABS" rev-parse --show-prefix 2>/dev/null) \
+    || die_internal "could not locate target '$TARGET' inside its repository at '$CHECKOUT_ABS'"
+  TARGET_ABS="$QA_WORKTREE_ROOT${_wt_prefix:+/${_wt_prefix%/}}"
+fi
+
+# ---------------------------------------------------------------------------
 # Refuse a second concurrent round on the SAME target
 # ---------------------------------------------------------------------------
 # Every round CHECKS OUT the MR's source branch, merges, and pushes, all inside
@@ -703,7 +749,7 @@ if [ "$SYNC_FAILED" != "true" ]; then
   sync_fetch=$(cd "$TARGET_ABS" && git fetch "$REMOTE" 2>&1) || { SYNC_FAILED=true; SYNC_REASON="git fetch failed: $sync_fetch"; }
 fi
 
-if [ "$SYNC_FAILED" != "true" ]; then
+if [ "$SYNC_FAILED" != "true" ] && [ "$TARGET_WORKTREE" != "true" ]; then
   # Ensure we're on the feature branch before merging. Refuse to switch away
   # from a dirty tree: `git checkout` would either fail or silently carry the
   # user's uncommitted work onto the feature branch and into the sync merge.
@@ -730,6 +776,40 @@ if [ "$SYNC_FAILED" != "true" ]; then
   if ! src_fetch=$(cd "$TARGET_ABS" && git fetch "$REMOTE" "+refs/heads/$SOURCE_BRANCH:refs/remotes/$REMOTE/$SOURCE_BRANCH" 2>&1); then
     SYNC_FAILED=true
     SYNC_REASON="MR source branch '$SOURCE_BRANCH' not found on $REMOTE (or could not be fetched), so the checkout cannot be matched to the MR head: $src_fetch"
+  elif [ "$TARGET_WORKTREE" = "true" ]; then
+    # The round's own tree stays DETACHED at the MR head and never checks the
+    # branch out: git lets one worktree hold a branch, so checking it out here
+    # fails whenever the author has it open elsewhere, and blocks them while the
+    # round holds it. Pushes therefore name the ref: HEAD:refs/heads/<branch>.
+    # Moving a reused tree must not drop work: refuse uncommitted changes, and
+    # commits the remote never had (a fix commit not yet pushed, an exit-3 sync
+    # merge left local). "Never had" = on no $REMOTE tracking ref now AND never
+    # held by this branch's tracking ref (its reflog): a force-pushed MR moves the
+    # ref off the old head, and that old head was published, so it is not work to
+    # save. Without the reflog every force-push would refuse here.
+    # stdout only: a successful status can still warn on stderr (autocrlf), and
+    # that is not an uncommitted change.
+    if ! _dirty=$(cd "$TARGET_ABS" && git status --porcelain --untracked-files=no 2>/dev/null); then
+      SYNC_FAILED=true
+      SYNC_REASON="could not tell whether the round's worktree $TARGET_ABS has uncommitted changes (git status failed there), so it was not moved."
+    elif [ -n "$_dirty" ]; then
+      SYNC_FAILED=true
+      SYNC_REASON="the round's worktree $TARGET_ABS has uncommitted changes. Commit and push them, or discard them, then re-run."
+    elif [ "$QA_WORKTREE_FRESH" != "true" ] \
+         && ! _unpub=$(cd "$TARGET_ABS" && git rev-list HEAD --not --remotes="$REMOTE" \
+                         $(git reflog show --format=%H "refs/remotes/$REMOTE/$SOURCE_BRANCH" -- 2>/dev/null) 2>&1); then
+      SYNC_FAILED=true
+      SYNC_REASON="could not tell whether the round's worktree $TARGET_ABS holds unpushed commits, so it was not moved: $_unpub"
+    elif [ "$QA_WORKTREE_FRESH" != "true" ] && [ -n "$_unpub" ]; then
+      SYNC_FAILED=true
+      SYNC_REASON="the round's worktree $TARGET_ABS holds commits not on $REMOTE ($(printf '%s\n' "$_unpub" | grep -c .) of them, newest $(printf '%s\n' "$_unpub" | awk 'NR==1{print substr($0,1,12)}')). Push them with 'git -C $TARGET_ABS push $REMOTE HEAD:refs/heads/$SOURCE_BRANCH', or discard them, then re-run."
+    else
+      if co=$(cd "$TARGET_ABS" && git checkout -q --detach "$REMOTE/$SOURCE_BRANCH" 2>&1); then
+        : > "$QA_WORKTREE_MOVED"
+      else
+        SYNC_FAILED=true; SYNC_REASON="could not move the round's worktree to $REMOTE/$SOURCE_BRANCH: $co"
+      fi
+    fi
   else
     ff_out=$(cd "$TARGET_ABS" && git merge --ff-only "$REMOTE/$SOURCE_BRANCH" 2>&1) || {
       SYNC_FAILED=true
@@ -827,10 +907,12 @@ if [ "$PUSH_ELIGIBLE" = "true" ]; then
   fi
 fi
 if [ "$PUSH_ELIGIBLE" = "true" ] && [ "$SYNC_FAILED" != "true" ]; then
-  push_out=$(cd "$TARGET_ABS" && git push "$REMOTE" "$SOURCE_BRANCH" 2>&1)
+  # HEAD:refs/heads/<branch>, not the bare name: a targets.<t>.worktree tree is
+  # detached and has no local branch to push.
+  push_out=$(cd "$TARGET_ABS" && git push "$REMOTE" "HEAD:refs/heads/$SOURCE_BRANCH" 2>&1)
   if [ $? -ne 0 ]; then
     SYNC_FAILED=true
-    SYNC_REASON="git push $REMOTE $SOURCE_BRANCH failed: $push_out"
+    SYNC_REASON="git push $REMOTE HEAD:refs/heads/$SOURCE_BRANCH failed: $push_out"
   else
     SYNC_PUSHED=true
   fi
@@ -1866,6 +1948,15 @@ if [ "$CMM_AVAILABLE" = "true" ] && [ -n "$REPO_ROOT" ]; then
   # to index the root, and a subtree index produces a name that will not match.
   CMM_PROJECT="${REPO_ROOT#/}"; CMM_PROJECT="${CMM_PROJECT//\//-}"
 fi
+# With targets.<t>.worktree the code under review is in the round's own tree; the
+# target's checkout under REPO_ROOT is the untouched base. Indexing REPO_ROOT would
+# report "fresh" over the wrong code, so the tree is indexed and named instead: its
+# own CMM project (first round a full index, later rounds incremental).
+CMM_ROOT="$REPO_ROOT"
+if [ "$TARGET_WORKTREE" = "true" ] && [ -n "$CMM_PROJECT" ]; then
+  CMM_ROOT="$QA_WORKTREE_ROOT"   # the tree's root, never a target subdirectory
+  CMM_PROJECT="${CMM_ROOT#/}"; CMM_PROJECT="${CMM_PROJECT//\//-}"
+fi
 # CMM index freshness. A lens can only trust get_code_snippet and trace_path if the
 # graph shows the code under review; one built before this MR's latest commits
 # returns old bodies and old callers, and lenses that suspect it fall back to
@@ -1886,7 +1977,7 @@ if [ "$CMM_AVAILABLE" = "true" ] && [ -n "$CMM_PROJECT" ]; then
     while IFS= read -r _a; do _cmm_args+=("$_a"); done < <(printf '%s' "$_cmm_argv" | jq -r '.[]')
     # macOS has no timeout(1); perl's alarm survives the exec and kills a hung index.
     _cmm_out=$(perl -e 'alarm shift; exec @ARGV' 180 "${_cmm_args[@]}" \
-                 cli --quiet --json index_repository "$(jq -nc --arg r "$REPO_ROOT" '{repo_path: $r}')" \
+                 cli --quiet --json index_repository "$(jq -nc --arg r "$CMM_ROOT" '{repo_path: $r}')" \
                  2>/dev/null)
     _cmm_st=$(printf '%s' "$_cmm_out" | jq -r --arg p "$CMM_PROJECT" \
       '.structuredContent | if .project == $p then .status else "wrong-project:\(.project)" end' 2>/dev/null)
@@ -1899,6 +1990,31 @@ if [ "$CMM_AVAILABLE" = "true" ] && [ -n "$CMM_PROJECT" ]; then
   [ "$CMM_INDEX_STATE" = "fresh" ] || \
     WARNINGS+=("cmm_index_not_fresh:${CMM_INDEX_STATE} (lenses are told the graph may predate this MR's HEAD)")
 fi
+
+# targets.<t>.worktree: remove what earlier rounds on this checkout left behind
+# (tree, CMM project, scratch dir) once their MR is merged or closed. Each tree is
+# a full copy of the repo plus whatever verify installed, so they must not pile
+# up. lib/qa-cleanup.sh owns the removal and every rule about what it keeps; a
+# runbook calls the same script after a merge, and its lock lets both run at once.
+WT_SWEPT_JSON='[]'
+if [ "$TARGET_WORKTREE" = "true" ]; then
+  _cmm_cli_json='[]'
+  [ "$CMM_AVAILABLE" = "true" ] && _cmm_cli_json=$(printf '%s' "$LENS_MCP_JSON" \
+    | jq -c '.mcpServers["codebase-memory-mcp"] // empty | [.command] + (.args // [])' 2>/dev/null)
+  _cl_err=$(mktemp)
+  _cl=$(QA_CMM_CLI="${_cmm_cli_json:-[]}" QA_CYCLE_SCRATCH_ROOT="$QA_SCRATCH_ROOT" \
+          bash "$PLUGIN_ROOT/lib/qa-cleanup.sh" --sweep --checkout "$CHECKOUT_ABS" --skip "$QA_SCRATCH" 2>"$_cl_err")
+  if _r=$(printf '%s' "$_cl" | jq -ce '[.removed[].mr]' 2>/dev/null); then
+    WT_SWEPT_JSON="$_r"
+    while IFS= read -r _k; do WARNINGS+=("worktree_kept:$_k"); done \
+      < <(printf '%s' "$_cl" | jq -r '.kept[] | "!\(.mr): \(.reason) (\(.scratch))"')
+  else
+    WARNINGS+=("worktree_cleanup_failed: $(tr '\n' ' ' < "$_cl_err")")
+  fi
+  while IFS= read -r _k; do [ -n "$_k" ] && WARNINGS+=("worktree_cleanup: $_k"); done < "$_cl_err"
+  rm -f "$_cl_err"
+fi
+
 if [ "$CMM_AVAILABLE" = "true" ] || [ "$CTX_AVAILABLE" = "true" ]; then
   {
     echo "**Code navigation — MANDATORY. The tools below ARE available in your"
@@ -2027,10 +2143,19 @@ if [ "$CMM_AVAILABLE" = "true" ] || [ "$CTX_AVAILABLE" = "true" ]; then
       # that the tools "require a project argument" it did not have. Resolving the
       # schema is not the last mile — naming the project is.
       echo "**CMM project for this repo: \`${CMM_PROJECT}\`** — pass it as the"
-      echo "\`project\` argument. It is derived from the repo root, so it is the"
-      echo "MONOREPO root index and already covers every subdirectory; do not index"
-      echo "a subtree. If it does not resolve, call \`list_projects\` and take the"
-      echo "entry whose path is an ANCESTOR of this repo — never a substring match."
+      if [ "$TARGET_WORKTREE" = "true" ]; then
+        # The tree's own index. Any ancestor entry is the operator's checkout,
+        # which holds the BASE code, so the usual fallback would review the wrong code.
+        echo "\`project\` argument. It is this round's own worktree (\`${CMM_ROOT}\`),"
+        echo "which holds the MR's code; it already covers every subdirectory. If it"
+        echo "does not resolve, say so and use \`git show HEAD:<file>\` from the tree:"
+        echo "do NOT fall back to another project, which indexes the base branch."
+      else
+        echo "\`project\` argument. It is derived from the repo root, so it is the"
+        echo "MONOREPO root index and already covers every subdirectory; do not index"
+        echo "a subtree. If it does not resolve, call \`list_projects\` and take the"
+        echo "entry whose path is an ANCESTOR of this repo — never a substring match."
+      fi
       echo
     fi
     # The disclosure is the actual guard. Every degradation here is SILENT — the
@@ -2276,6 +2401,8 @@ fi
 PREFLIGHT_JSON=$(jq -n \
   --argjson mr "$MR_NUMBER" \
   --arg target "$TARGET" --arg target_path "$TARGET_PATH" --arg target_abs "$TARGET_ABS" \
+  --argjson target_worktree "$TARGET_WORKTREE" --arg checkout_abs "$CHECKOUT_ABS" \
+  --argjson worktrees_removed "$WT_SWEPT_JSON" \
   --arg remote "$REMOTE" --arg scope "$SCOPE" \
   --argjson security_stage "$SECURITY_STAGE" \
   --arg forge "$FORGE" --arg forge_cli "$FORGE_CLI" \
@@ -2335,6 +2462,8 @@ PREFLIGHT_JSON=$(jq -n \
   --argjson warnings "$WARNINGS_JSON" \
   '{
     mr: $mr, target: $target, target_path: $target_path, target_abs: $target_abs,
+    target_worktree: $target_worktree, checkout_abs: $checkout_abs,
+    worktrees_removed: $worktrees_removed,
     remote: $remote, scope: $scope,
     security_stage: $security_stage,
     forge: $forge, forge_cli: $forge_cli,

@@ -12,7 +12,7 @@
 # THE NORMALIZED SHAPE IS GITLAB'S. `forge_view_mr` must emit an object with
 # these keys regardless of backend:
 #
-#   .title  .author.username  .source_branch  .target_branch
+#   .title  .author.username  .source_branch  .target_branch  .head_sha
 #   .state ("opened"|"merged"|"closed")  .draft (bool)
 #   .changes_count (string)  .head_pipeline.status  .description
 #

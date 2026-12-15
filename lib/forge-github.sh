@@ -70,7 +70,7 @@ forge_project_enc() { printf '%s' "$1"; }
 forge_view_mr() {
   local dir="$1" n="$2" raw
   raw=$(cd "$dir" && gh pr view "$n" \
-    --json title,author,headRefName,baseRefName,state,isDraft,changedFiles,statusCheckRollup,body \
+    --json title,author,headRefName,headRefOid,baseRefName,state,isDraft,changedFiles,statusCheckRollup,body \
     2>/dev/null) || return 1
   printf '%s' "$raw" | jq '
     def rollup:
@@ -86,6 +86,7 @@ forge_view_mr() {
       author:         { username: (.author.login // "") },
       source_branch:  (.headRefName // ""),
       target_branch:  (.baseRefName // ""),
+      head_sha:       (.headRefOid // ""),
       state:          ((.state // "") | ascii_downcase
                        | if . == "open" then "opened" else . end),
       draft:          (.isDraft // false),

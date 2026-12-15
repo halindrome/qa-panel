@@ -346,12 +346,17 @@ via the GitLab UI) left the MR in an approved state.
 
 This is mandatory before any QA round. A branch that is behind its base produces false findings.
 
+The block below is the checkout flow. Under `targets.<t>.worktree` the round runs in
+`target_abs` (its own tree) and never checks the branch out: use
+`git checkout --detach <remote>/<feature-branch>` there instead of `git checkout
+<feature-branch>`, and never sync in the configured checkout.
+
 ```bash
 cd <target-path>
 git fetch <remote>
 git checkout <feature-branch>
 git merge <remote>/<target-branch> --no-edit
-git push <remote> <feature-branch>
+git push <remote> HEAD:refs/heads/<feature-branch>
 ```
 
 After pushing, verify the resulting diff is limited to intended changes:

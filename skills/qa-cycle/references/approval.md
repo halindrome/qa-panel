@@ -122,7 +122,7 @@ the script rather than this list. Consider approving only when ALL of these hold
   forge_init "$(git remote get-url "$REMOTE")" "${CLAUDE_PLUGIN_ROOT}/lib"
   read -r CI_STATE CI_SHA <<<"$(forge_head_ci "$PROJECT" "$MR_NUMBER" "$QA_TOKEN")" \
     || { CI_STATE=unknown; CI_SHA=; }
-  HEAD_SHA=$(cd "$TARGET_PATH" && git rev-parse HEAD)
+  HEAD_SHA=$(git -C "$TARGET_ABS" rev-parse HEAD)   # target_abs: the round's tree
   ```
 
   Approve only when `CI_STATE=success` **and** `CI_SHA` matches `HEAD_SHA`. Every other
