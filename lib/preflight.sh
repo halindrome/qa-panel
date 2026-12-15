@@ -745,8 +745,23 @@ if is_protected "$SOURCE_BRANCH"; then
   SYNC_REASON="refusing to sync or review: MR source branch '$SOURCE_BRANCH' is protected (or is the MR's own target branch). preflight never writes to a protected branch, and reviewing one without syncing it would diff an unrelated HEAD. Review this MR by hand. (Known limitation: automated QA does not support MRs sourced from a protected branch.)"
 fi
 
+# Linked worktrees share one ref store, so rounds started together on one checkout
+# (what targets.<t>.worktree allows), or a round and the author's own fetch, race on
+# refs/remotes/*: git refuses the loser with "cannot lock ref". Retry only that error,
+# briefly; any other fetch failure is real and fails at once.
+git_fetch() {  # runs `git fetch "$@"` in $TARGET_ABS; prints its output, returns its status
+  local out rc n=0
+  while :; do
+    out=$(cd "$TARGET_ABS" && git fetch "$@" 2>&1); rc=$?
+    if [ "$rc" -ne 0 ] && [ "$n" -lt 3 ]; then
+      case "$out" in *"cannot lock ref"*) n=$((n+1)); sleep "$n"; continue ;; esac
+    fi
+    printf '%s' "$out"; return "$rc"
+  done
+}
+
 if [ "$SYNC_FAILED" != "true" ]; then
-  sync_fetch=$(cd "$TARGET_ABS" && git fetch "$REMOTE" 2>&1) || { SYNC_FAILED=true; SYNC_REASON="git fetch failed: $sync_fetch"; }
+  sync_fetch=$(git_fetch "$REMOTE") || { SYNC_FAILED=true; SYNC_REASON="git fetch failed: $sync_fetch"; }
 fi
 
 if [ "$SYNC_FAILED" != "true" ] && [ "$TARGET_WORKTREE" != "true" ]; then
@@ -773,7 +788,7 @@ fi
 # a plain fetch never prunes a branch deleted elsewhere, and a narrowed fetch
 # refspec never updates it, so the tracking ref alone can be stale or absent.
 if [ "$SYNC_FAILED" != "true" ]; then
-  if ! src_fetch=$(cd "$TARGET_ABS" && git fetch "$REMOTE" "+refs/heads/$SOURCE_BRANCH:refs/remotes/$REMOTE/$SOURCE_BRANCH" 2>&1); then
+  if ! src_fetch=$(git_fetch "$REMOTE" "+refs/heads/$SOURCE_BRANCH:refs/remotes/$REMOTE/$SOURCE_BRANCH"); then
     SYNC_FAILED=true
     SYNC_REASON="MR source branch '$SOURCE_BRANCH' not found on $REMOTE (or could not be fetched), so the checkout cannot be matched to the MR head: $src_fetch"
   elif [ "$TARGET_WORKTREE" = "true" ]; then
