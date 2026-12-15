@@ -705,6 +705,28 @@ eq "dirty tree -> exit 4"                    "$rc" "4"
 eq "  edit kept"                             "$(tail -n1 "$wt/base.txt")" "dirty"
 rm -rf "$sroot5" "$r" "$(dirname "$pub")"
 
+# A plain monorepo's SUBDIRECTORY target: the tree is of the whole repo, so
+# target_abs must be that subdirectory inside it (verify, SAST paths and fixes run
+# there), while CMM indexes the tree's ROOT and the lenses are told it is the MR's code.
+r=$(mkfixture "feature/x" "main" '.targets.mono.worktree = true | .targets.mono.path = "apps/api"')
+mkdir -p "$r/repo/apps/api"; echo a > "$r/repo/apps/api/a.txt"
+git -C "$r/repo" add apps; git -C "$r/repo" commit -qm api; git -C "$r/repo" push -q origin feature/x
+mkcmmstub "$r"; sroot6=$(mktemp -d)
+out=$(FAKE_CMM=indexed FAKE_CMM_LOG="$r/cmm.log" QA_CYCLE_SCRATCH_ROOT="$sroot6" run_preflight "$r" 73 mono); rc=$?
+wtroot=$(cd "$(jq -r '.qa_scratch' <<<"$out")/wt" && pwd -P)
+eq "subdirectory target -> exit 0"           "$rc" "0"
+eq "  target_abs is the subdirectory in the tree" "$(jq -r '.target_abs' <<<"$out")" "$wtroot/apps/api"
+eq "  checkout_abs is the checkout's subdirectory" "$(jq -r '.checkout_abs' <<<"$out")" "$(cd "$r/repo/apps/api" && pwd -P)"
+eq "  CMM indexed the tree's root"           "$(sed 's/.*index_repository //' "$r/cmm.log" | jq -r '.repo_path')" "$wtroot"
+eq "  and names it to the lenses"            "$(jq -r '.tooling.mandate_path' <<<"$out" | xargs grep -c "this round's own worktree")" "1"
+eq "  without the base-index fallback"       "$(jq -r '.tooling.mandate_path' <<<"$out" | xargs grep -c 'MONOREPO root index')" "0"
+# The statusline matches the round to the session in the CHECKOUT: no session sits
+# in the tree, and field 8 must stay the tree for the concurrent-round guard.
+eq "  status field 8 is the tree"            "$(cut -d'|' -f8 "$(jq -r '.qa_scratch' <<<"$out")/status")" "$wtroot/apps/api"
+eq "  statusline shows it in the checkout"   "$(QA_CYCLE_SCRATCH_ROOT="$sroot6" bash "$REPO_SRC/lib/statusline-fragment.sh" "$(cd "$r/repo" && pwd -P)")" "QA !73 mono r1"
+eq "  ...and not in an unrelated project"    "$(QA_CYCLE_SCRATCH_ROOT="$sroot6" bash "$REPO_SRC/lib/statusline-fragment.sh" /nonexistent/elsewhere | wc -c | tr -d ' ')" "0"
+rm -rf "$sroot6" "$r"
+
 # ---------------------------------------------------------------------------
 echo "[round progress — a stalled panel must not look like a working one]"
 r=$(mkfixture "feature/x" "main"); out=$(run_preflight "$r" 73 mono); note_scratch "$out"

@@ -103,8 +103,9 @@ are **tags, not lens names**; each enables the lens beside it:
 of the target's checkout, at `<qa_scratch>/wt`, instead of checking the MR branch out in
 the checkout itself. The checkout is never moved, and since the concurrent-round guard
 keys on the tree's path, rounds for several MRs on one target can run at once. Later
-rounds of the same MR reuse the tree. `preflight.json` reports the tree as `target_abs`
-and the configured checkout as `checkout_abs`. When codebase-memory-mcp is available, the
+rounds of the same MR reuse the tree. `preflight.json` reports the target inside the tree
+as `target_abs` (the same subdirectory, for a target that is one) and the configured
+checkout as `checkout_abs`; the statusline matches the round to the checkout. When codebase-memory-mcp is available, the
 tree (not the repo root) is what preflight indexes and names to the lenses as their CMM
 project, so the graph shows the MR's code: a full index on the first round (about 11 s for a
 42k-node repo), incremental afterwards. Delete that project when the tree goes. Verify runs in that fresh tree, so a

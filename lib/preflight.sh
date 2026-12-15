@@ -578,7 +578,14 @@ if [ "$TARGET_WORKTREE" = "true" ]; then
   fi
   # Physical path: /tmp is a symlink on macOS, and CMM names a project from the
   # resolved path, so a symlinked one would never match its own index.
-  TARGET_ABS="$(cd "$QA_WORKTREE" && pwd -P)"
+  QA_WORKTREE_ROOT="$(cd "$QA_WORKTREE" && pwd -P)"
+  # The tree is of the checkout's whole REPOSITORY. A target that is a
+  # subdirectory of it (a plain monorepo's `path: apps/api`) must stay that
+  # subdirectory in the tree, or verify, SAST paths and the fixes all run at the
+  # repo root. Empty for a repo root or a submodule's root.
+  _wt_prefix=$(git -C "$CHECKOUT_ABS" rev-parse --show-prefix 2>/dev/null) \
+    || die_internal "could not locate target '$TARGET' inside its repository at '$CHECKOUT_ABS'"
+  TARGET_ABS="$QA_WORKTREE_ROOT${_wt_prefix:+/${_wt_prefix%/}}"
 fi
 
 # ---------------------------------------------------------------------------
@@ -1934,7 +1941,7 @@ fi
 # own CMM project (first round a full index, later rounds incremental).
 CMM_ROOT="$REPO_ROOT"
 if [ "$TARGET_WORKTREE" = "true" ] && [ -n "$CMM_PROJECT" ]; then
-  CMM_ROOT="$TARGET_ABS"
+  CMM_ROOT="$QA_WORKTREE_ROOT"   # the tree's root, never a target subdirectory
   CMM_PROJECT="${CMM_ROOT#/}"; CMM_PROJECT="${CMM_PROJECT//\//-}"
 fi
 # CMM index freshness. A lens can only trust get_code_snippet and trace_path if the
@@ -2098,10 +2105,19 @@ if [ "$CMM_AVAILABLE" = "true" ] || [ "$CTX_AVAILABLE" = "true" ]; then
       # that the tools "require a project argument" it did not have. Resolving the
       # schema is not the last mile — naming the project is.
       echo "**CMM project for this repo: \`${CMM_PROJECT}\`** — pass it as the"
-      echo "\`project\` argument. It is derived from the repo root, so it is the"
-      echo "MONOREPO root index and already covers every subdirectory; do not index"
-      echo "a subtree. If it does not resolve, call \`list_projects\` and take the"
-      echo "entry whose path is an ANCESTOR of this repo — never a substring match."
+      if [ "$TARGET_WORKTREE" = "true" ]; then
+        # The tree's own index. Any ancestor entry is the operator's checkout,
+        # which holds the BASE code, so the usual fallback would review the wrong code.
+        echo "\`project\` argument. It is this round's own worktree (\`${CMM_ROOT}\`),"
+        echo "which holds the MR's code; it already covers every subdirectory. If it"
+        echo "does not resolve, say so and use \`git show HEAD:<file>\` from the tree:"
+        echo "do NOT fall back to another project, which indexes the base branch."
+      else
+        echo "\`project\` argument. It is derived from the repo root, so it is the"
+        echo "MONOREPO root index and already covers every subdirectory; do not index"
+        echo "a subtree. If it does not resolve, call \`list_projects\` and take the"
+        echo "entry whose path is an ANCESTOR of this repo — never a substring match."
+      fi
       echo
     fi
     # The disclosure is the actual guard. Every degradation here is SILENT — the

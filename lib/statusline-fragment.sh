@@ -34,8 +34,8 @@
 #   - SILENT WHEN IDLE. This runs on every statusline repaint in every session
 #     in every repo. A fragment that prints something when no round is running
 #     is a permanent tax for an occasional event.
-#   - CHEAP. One glob and one small read. No git, no jq, no network, no walking
-#     preflight.json -- which is why preflight/the manager write a single
+#   - CHEAP. One glob and one small read. No git, no network, and jq only for a
+#     legacy line or a targets.<t>.worktree round, never on the common path -- which is why preflight/the manager write a single
 #     pre-formatted line instead of leaving the rendering to this script.
 #   - SCOPED TO THIS PROJECT. The scratch root is shared by every repo on the
 #     machine, so "the most recently written round" is the wrong selector: two
@@ -100,6 +100,16 @@ for f in "$SCRATCH_ROOT"/qa-cycle-*/status; do
   if [ -z "${_ta:-}" ]; then
     _ta=$(jq -r '.target_abs // empty' "$(dirname "$f")/preflight.json" 2>/dev/null)
   fi
+  # A targets.<t>.worktree round reviews in its own tree under the scratch root,
+  # which no session sits in: match the operator's checkout instead. Field 8
+  # stays the tree, since the concurrent-round guard keys on it. Matched on the
+  # tree's own dir, not on $SCRATCH_ROOT: the tree path is physical
+  # (/private/tmp on macOS) while the scratch root usually is not.
+  _sd="${f%/status}"
+  case "${_ta:-}" in
+    */"${_sd##*/}"/wt|*/"${_sd##*/}"/wt/*)
+      _ta=$(jq -r '.checkout_abs // empty' "$_sd/preflight.json" 2>/dev/null) ;;
+  esac
   belongs_here "${_ta:-}" || continue
   m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null) || continue
   [ "$m" -gt "$newest_mtime" ] && { newest_mtime=$m; newest="$f"; }
