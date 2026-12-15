@@ -13,8 +13,13 @@
 # and the scratch dir itself. The plugin owns this so callers (a runbook's post-merge
 # step, preflight) only trigger it and never remove anything themselves.
 #
+# A dir whose MR cannot be looked up -- no readable preflight.json, or a checkout that
+# no longer exists -- is removed once nothing in it has changed for ORPHAN_DAYS and it
+# holds no wt/; until then it is kept with its reason. --checkout skips these: they
+# belong to no checkout it can match.
+#
 # A dir is KEPT, never guessed at, when: its round is live (status written recently
-# and not done), its preflight.json or checkout is unreadable, its MR state cannot be
+# and not done), its MR state cannot be
 # read, the MR is open, or its tree holds work -- uncommitted or untracked files
 # (`worktree remove --force` would discard them), or a HEAD that neither a remote ref
 # nor the forge's MR head names, or a `wt` that resolves outside its scratch dir. A dir
@@ -71,6 +76,22 @@ keep() {  # $1 reason
     '. + [{mr: $m, project: $p, scratch: $s, reason: $r}]' <<<"$KEPT")
   unlock
 }
+removed() {
+  REMOVED=$(jq -c --argjson m "${mr:-null}" --arg p "${project:-}" --arg s "$sd" '. + [{mr: $m, project: $p, scratch: $s}]' <<<"$REMOVED")
+}
+# A dir whose MR cannot be looked up ($1 says why). Preflight creates wt/ before it
+# writes preflight.json, so a dir holding a tree is never removed here: git still
+# tracks it. Otherwise it goes once nothing in it has changed for ORPHAN_DAYS, which
+# outlasts any live round and spares a paused cycle's observations.md.
+ORPHAN_DAYS=7
+orphan() {
+  [ "${mr:-null}" = null ] && mr=$(n=${sd##*-}; case "$n" in *[!0-9]*|'') echo null ;; *) echo "$n" ;; esac)
+  if [ -e "$sd/wt" ] || [ -L "$sd/wt" ]; then keep "$1; it holds a tree (wt/), so it is left for you"; return; fi
+  if [ -n "$(find "$sd" -mmin -$(( ORPHAN_DAYS * 1440 )) -print -quit 2>/dev/null)" ]; then
+    keep "$1; changed within the last $ORPHAN_DAYS days"; return
+  fi
+  rm -rf -- "$sd"; removed
+}
 
 for sd in ${DIRS[@]+"${DIRS[@]}"}; do
   mr=null; project=""
@@ -80,12 +101,13 @@ for sd in ${DIRS[@]+"${DIRS[@]}"}; do
   [ -O "$sd" ] || continue                                    # another user's round
   pf="$sd/preflight.json"
   if ! jq -e . "$pf" >/dev/null 2>&1; then
-    [ -n "$ONLY_CHECKOUT" ] || keep "no readable preflight.json"; continue
+    [ -n "$ONLY_CHECKOUT" ] || orphan "no readable preflight.json"; continue
   fi
   mr=$(jq '.mr // null' "$pf"); project=$(jq -r '.project // ""' "$pf")
   checkout=$(jq -r '.checkout_abs // .target_abs // ""' "$pf")
   remote=$(jq -r '.remote // "origin"' "$pf")
-  checkout=$(cd "$checkout" 2>/dev/null && pwd -P) || { [ -n "$ONLY_CHECKOUT" ] || keep "checkout $checkout is gone"; continue; }
+  co_raw=$checkout
+  checkout=$(cd "$co_raw" 2>/dev/null && pwd -P) || { [ -n "$ONLY_CHECKOUT" ] || orphan "checkout $co_raw is gone"; continue; }
   [ -n "$ONLY_CHECKOUT" ] && [ "$checkout" != "$ONLY_CHECKOUT" ] && continue
 
   # A live round: the same rule as preflight's concurrent-round guard.
@@ -142,7 +164,6 @@ for sd in ${DIRS[@]+"${DIRS[@]}"}; do
         echo "qa-cleanup: CMM project $p may remain (delete_project said ${st:-nothing})" >&2 ;; esac
     fi
   fi
-  rm -rf -- "$sd"; LOCK=""
-  REMOVED=$(jq -c --argjson m "$mr" --arg p "$project" --arg s "$sd" '. + [{mr: $m, project: $p, scratch: $s}]' <<<"$REMOVED")
+  rm -rf -- "$sd"; LOCK=""; removed
 done
 jq -nc --argjson r "$REMOVED" --argjson k "$KEPT" '{removed: $r, kept: $k}'
