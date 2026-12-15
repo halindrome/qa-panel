@@ -665,6 +665,47 @@ eq "control: option off -> exit 2"       "$rc" "2"
 rm -rf "$sroot3" "$sroot4" "$r" "$r2"
 
 # ---------------------------------------------------------------------------
+echo "[targets.<t>.worktree — the tree is detached, so the author keeps the branch]"
+# git lets one worktree hold a branch. The author's checkout (or an implementer's
+# worktree) usually has the MR branch open, so the round's tree must not check it out.
+r=$(mkfixture "feature/x" "main" '.targets.mono.worktree = true')   # repo stays ON feature/x
+sroot5=$(mktemp -d)
+pub=$(mktemp -d)/pub; git clone -q "$r/remote.git" "$pub"
+git -C "$pub" config user.email t@t.t; git -C "$pub" config user.name t
+# The base advances, so the sync merges and PUSHES from the detached tree.
+git -C "$pub" switch -q main; echo b2 > "$pub/b2.txt"; git -C "$pub" add b2.txt
+git -C "$pub" commit -qm b2; git -C "$pub" push -q origin main
+out=$(QA_CYCLE_SCRATCH_ROOT="$sroot5" run_preflight "$r" 73 mono); rc=$?
+wt=$(jq -r '.target_abs' <<<"$out")
+eq "branch open in the checkout -> exit 0"   "$rc" "0"
+eq "  tree is detached"                      "$(git -C "$wt" symbolic-ref -q HEAD >/dev/null && echo branch || echo detached)" "detached"
+eq "  checkout still on the branch"          "$(git -C "$r/repo" rev-parse --abbrev-ref HEAD)" "feature/x"
+eq "  sync merge pushed from the tree"       "$(jq -r '.sync.pushed' <<<"$out")" "true"
+eq "  remote branch is the tree's HEAD"      "$(git -C "$r/remote.git" rev-parse feature/x)" "$(git -C "$wt" rev-parse HEAD)"
+eq "  ...and contains the base advance"      "$(git -C "$wt" ls-files b2.txt)" "b2.txt"
+# The MR is force-pushed to an unrelated history: the old head was published, so
+# moving the tree off it loses nothing and must not refuse.
+git -C "$pub" switch -q -C feature/x main; echo fx > "$pub/fx.txt"; git -C "$pub" add fx.txt
+git -C "$pub" commit -qm rewritten; git -C "$pub" push -q -f origin feature/x
+out=$(QA_CYCLE_SCRATCH_ROOT="$sroot5" run_preflight "$r" 73 mono); rc=$?
+eq "force-pushed MR -> exit 0"               "$rc" "0"
+eq "  tree follows the new head"             "$(git -C "$wt" rev-parse HEAD)" "$(git -C "$r/remote.git" rev-parse feature/x)"
+# A commit made in the tree and never pushed (a fix commit awaiting Step 3B.5) is
+# work: the next preflight must refuse rather than detach away from it.
+git -C "$wt" -c user.email=t@t.t -c user.name=t commit -q --allow-empty -m unpushed
+out=$(QA_CYCLE_SCRATCH_ROOT="$sroot5" run_preflight "$r" 73 mono); rc=$?
+eq "unpushed commit in the tree -> exit 4"   "$rc" "4"
+eq "  reason names it"                       "$(jq -r '.sync.reason' <<<"$out" | grep -c 'commits not on origin')" "1"
+eq "  tree not moved"                        "$(git -C "$wt" log -1 --format=%s)" "unpushed"
+git -C "$wt" reset -q --hard HEAD~1
+# Uncommitted edits in the tree are refused the same way.
+echo dirty >> "$wt/base.txt"
+out=$(QA_CYCLE_SCRATCH_ROOT="$sroot5" run_preflight "$r" 73 mono); rc=$?
+eq "dirty tree -> exit 4"                    "$rc" "4"
+eq "  edit kept"                             "$(tail -n1 "$wt/base.txt")" "dirty"
+rm -rf "$sroot5" "$r" "$(dirname "$pub")"
+
+# ---------------------------------------------------------------------------
 echo "[round progress — a stalled panel must not look like a working one]"
 r=$(mkfixture "feature/x" "main"); out=$(run_preflight "$r" 73 mono); note_scratch "$out"
 st=$(jq -r '.status_path' <<<"$out")

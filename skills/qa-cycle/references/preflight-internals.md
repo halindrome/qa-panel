@@ -351,7 +351,7 @@ cd <target-path>
 git fetch <remote>
 git checkout <feature-branch>
 git merge <remote>/<target-branch> --no-edit
-git push <remote> <feature-branch>
+git push <remote> HEAD:refs/heads/<feature-branch>
 ```
 
 After pushing, verify the resulting diff is limited to intended changes:

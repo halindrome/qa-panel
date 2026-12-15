@@ -110,8 +110,11 @@ project, so the graph shows the MR's code: a full index on the first round (abou
 42k-node repo), incremental afterwards. Delete that project when the tree goes. Verify runs in that fresh tree, so a
 target whose tests need installed dependencies must have a `verify.command` that installs
 them. Remove a tree with `git -C <checkout> worktree remove --force <tree>` once its MR
-is closed. The tree keeps the MR branch checked out, so nothing else can check that
-branch out meanwhile.
+is closed. The tree stays detached at the MR head and never checks the branch out, so
+the author can keep the branch open in their own checkout or worktree; fixes are pushed
+with `git push <remote> HEAD:refs/heads/<branch>`. A force-pushed MR is followed. A tree
+holding uncommitted changes, or commits the remote never had, is not moved: preflight
+exits 4 and says which.
 
 The three core lenses — `contract-security`, `regression-edges`, `test-quality` — always
 run. Every lens's shipped text is generic; to teach a lens your project's own rules, see

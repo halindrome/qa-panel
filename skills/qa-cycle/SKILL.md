@@ -438,7 +438,8 @@ Do NOT apply fixes automatically. Instead:
    to find every affected site under that regime. You are the only participant in the round
    who edits code and the only one who was not handed the navigation mandate — the lens
    reviewers got theirs at spawn and are forbidden from prescribing fixes. Follow it.
-3. For confirmed and critical/major findings, fix them in the target codebase in this session.
+3. For confirmed and critical/major findings, fix them in `target_abs` in this session — under
+   `targets.<t>.worktree` that is the round's own tree, not the checkout, which lacks the MR.
    **A finding names one site; it does not bound the defect.** Reconcile every site, per the
    fix mandate — with a graph that means `trace_path` over the callers, without one it means a
    deliberate, and explicitly best-effort, text sweep. A fix that hardens the cited line while a
@@ -448,7 +449,7 @@ Do NOT apply fixes automatically. Instead:
    by hand:
 
    ```
-   bash "$CLAUDE_PLUGIN_ROOT/lib/run-verify.sh" <target-abs-dir> \
+   bash "$CLAUDE_PLUGIN_ROOT/lib/run-verify.sh" <target_abs> \
         --from-preflight "$QA_SCRATCH/preflight.json" --log "$QA_SCRATCH/verify.log"
    ```
 
@@ -499,7 +500,7 @@ Do NOT apply fixes automatically. Instead:
    amend previous commits, and **do not push yet**:
 
 ```bash
-cd <target-path>
+cd <target_abs>
 git add <changed-files>
 git commit -m "<preflight.json .commit_subject, verbatim>"
 ```
@@ -535,8 +536,8 @@ If it returns findings, fix them and **amend this round's not-yet-pushed commit*
 commit per round. Then push:
 
 ```bash
-cd <target-path>
-git push <remote> <feature-branch>
+cd <target_abs>
+git push <remote> HEAD:refs/heads/<feature-branch>
 ```
 
 Record in the note **both**:

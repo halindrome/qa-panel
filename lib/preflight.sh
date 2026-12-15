@@ -569,7 +569,9 @@ TARGET_WORKTREE=$(jq -r --arg t "$TARGET" '.targets[$t].worktree == true' "$BB")
 CHECKOUT_ABS="$TARGET_ABS"
 if [ "$TARGET_WORKTREE" = "true" ]; then
   QA_WORKTREE="$QA_SCRATCH/wt"
+  QA_WORKTREE_FRESH=false
   if [ ! -e "$QA_WORKTREE/.git" ]; then
+    QA_WORKTREE_FRESH=true
     git -C "$CHECKOUT_ABS" worktree prune 2>/dev/null   # registrations whose dir is gone
     wt_out=$(git -C "$CHECKOUT_ABS" worktree add -q --detach "$QA_WORKTREE" 2>&1) \
       || die_internal "could not create the round's worktree at '$QA_WORKTREE': $wt_out"
@@ -735,7 +737,7 @@ if [ "$SYNC_FAILED" != "true" ]; then
   sync_fetch=$(cd "$TARGET_ABS" && git fetch "$REMOTE" 2>&1) || { SYNC_FAILED=true; SYNC_REASON="git fetch failed: $sync_fetch"; }
 fi
 
-if [ "$SYNC_FAILED" != "true" ]; then
+if [ "$SYNC_FAILED" != "true" ] && [ "$TARGET_WORKTREE" != "true" ]; then
   # Ensure we're on the feature branch before merging. Refuse to switch away
   # from a dirty tree: `git checkout` would either fail or silently carry the
   # user's uncommitted work onto the feature branch and into the sync merge.
@@ -762,6 +764,32 @@ if [ "$SYNC_FAILED" != "true" ]; then
   if ! src_fetch=$(cd "$TARGET_ABS" && git fetch "$REMOTE" "+refs/heads/$SOURCE_BRANCH:refs/remotes/$REMOTE/$SOURCE_BRANCH" 2>&1); then
     SYNC_FAILED=true
     SYNC_REASON="MR source branch '$SOURCE_BRANCH' not found on $REMOTE (or could not be fetched), so the checkout cannot be matched to the MR head: $src_fetch"
+  elif [ "$TARGET_WORKTREE" = "true" ]; then
+    # The round's own tree stays DETACHED at the MR head and never checks the
+    # branch out: git lets one worktree hold a branch, so checking it out here
+    # fails whenever the author has it open elsewhere, and blocks them while the
+    # round holds it. Pushes therefore name the ref: HEAD:refs/heads/<branch>.
+    # Moving a reused tree must not drop work: refuse uncommitted changes, and
+    # commits the remote never had (a fix commit not yet pushed, an exit-3 sync
+    # merge left local). "Never had" = on no $REMOTE tracking ref now AND never
+    # held by this branch's tracking ref (its reflog): a force-pushed MR moves the
+    # ref off the old head, and that old head was published, so it is not work to
+    # save. Without the reflog every force-push would refuse here.
+    if (cd "$TARGET_ABS" && git status --porcelain --untracked-files=no 2>/dev/null | grep -q .); then
+      SYNC_FAILED=true
+      SYNC_REASON="the round's worktree $TARGET_ABS has uncommitted changes. Commit and push them, or discard them, then re-run."
+    elif [ "$QA_WORKTREE_FRESH" != "true" ] \
+         && ! _unpub=$(cd "$TARGET_ABS" && git rev-list HEAD --not --remotes="$REMOTE" \
+                         $(git reflog show --format=%H "refs/remotes/$REMOTE/$SOURCE_BRANCH" -- 2>/dev/null) 2>&1); then
+      SYNC_FAILED=true
+      SYNC_REASON="could not tell whether the round's worktree $TARGET_ABS holds unpushed commits, so it was not moved: $_unpub"
+    elif [ "$QA_WORKTREE_FRESH" != "true" ] && [ -n "$_unpub" ]; then
+      SYNC_FAILED=true
+      SYNC_REASON="the round's worktree $TARGET_ABS holds commits not on $REMOTE ($(printf '%s\n' "$_unpub" | grep -c .) of them, newest $(printf '%s\n' "$_unpub" | awk 'NR==1{print substr($0,1,12)}')). Push them with 'git -C $TARGET_ABS push $REMOTE HEAD:refs/heads/$SOURCE_BRANCH', or discard them, then re-run."
+    else
+      co=$(cd "$TARGET_ABS" && git checkout -q --detach "$REMOTE/$SOURCE_BRANCH" 2>&1) \
+        || { SYNC_FAILED=true; SYNC_REASON="could not move the round's worktree to $REMOTE/$SOURCE_BRANCH: $co"; }
+    fi
   else
     ff_out=$(cd "$TARGET_ABS" && git merge --ff-only "$REMOTE/$SOURCE_BRANCH" 2>&1) || {
       SYNC_FAILED=true
@@ -859,10 +887,12 @@ if [ "$PUSH_ELIGIBLE" = "true" ]; then
   fi
 fi
 if [ "$PUSH_ELIGIBLE" = "true" ] && [ "$SYNC_FAILED" != "true" ]; then
-  push_out=$(cd "$TARGET_ABS" && git push "$REMOTE" "$SOURCE_BRANCH" 2>&1)
+  # HEAD:refs/heads/<branch>, not the bare name: a targets.<t>.worktree tree is
+  # detached and has no local branch to push.
+  push_out=$(cd "$TARGET_ABS" && git push "$REMOTE" "HEAD:refs/heads/$SOURCE_BRANCH" 2>&1)
   if [ $? -ne 0 ]; then
     SYNC_FAILED=true
-    SYNC_REASON="git push $REMOTE $SOURCE_BRANCH failed: $push_out"
+    SYNC_REASON="git push $REMOTE HEAD:refs/heads/$SOURCE_BRANCH failed: $push_out"
   else
     SYNC_PUSHED=true
   fi
