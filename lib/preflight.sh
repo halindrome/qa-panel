@@ -548,6 +548,38 @@ mkdir -p "$QA_SCRATCH" || die_internal "could not create scratch dir '$QA_SCRATC
 [ -w "$QA_SCRATCH" ] || die_internal "scratch dir '$QA_SCRATCH' is not writable"
 
 # ---------------------------------------------------------------------------
+# Opt-in per-MR worktree (targets.<t>.worktree: true)
+# ---------------------------------------------------------------------------
+# The round otherwise checks the MR branch out in the target's ONE checkout, so
+# rounds on the same target run one at a time (the gate below refuses a second)
+# and every round moves the operator's checkout. With this set, the round runs in
+# a detached worktree of that checkout under its own scratch dir: the checkout is
+# never touched, and two MRs on one target get two paths, which the gate allows.
+#
+# The swap happens HERE and nowhere earlier on purpose: config, the scratch hash
+# and the round history above stay keyed to the configured checkout, so round N+1
+# finds round N's scratch (and reuses its worktree). Running preflight FROM a
+# worktree instead does not work for a submodule: a linked worktree outside the
+# superproject has no superproject, so REPO_ROOT and with it the project config
+# (schema gate, lens tags, approval policy) would silently fall away.
+#
+# Verify runs in this fresh tree, so a target that needs installed dependencies
+# must have its verify.command install them.
+TARGET_WORKTREE=$(jq -r --arg t "$TARGET" '.targets[$t].worktree == true' "$BB")
+CHECKOUT_ABS="$TARGET_ABS"
+if [ "$TARGET_WORKTREE" = "true" ]; then
+  QA_WORKTREE="$QA_SCRATCH/wt"
+  if [ ! -e "$QA_WORKTREE/.git" ]; then
+    git -C "$CHECKOUT_ABS" worktree prune 2>/dev/null   # registrations whose dir is gone
+    wt_out=$(git -C "$CHECKOUT_ABS" worktree add -q --detach "$QA_WORKTREE" 2>&1) \
+      || die_internal "could not create the round's worktree at '$QA_WORKTREE': $wt_out"
+  fi
+  # Physical path: /tmp is a symlink on macOS, and CMM names a project from the
+  # resolved path, so a symlinked one would never match its own index.
+  TARGET_ABS="$(cd "$QA_WORKTREE" && pwd -P)"
+fi
+
+# ---------------------------------------------------------------------------
 # Refuse a second concurrent round on the SAME target
 # ---------------------------------------------------------------------------
 # Every round CHECKS OUT the MR's source branch, merges, and pushes, all inside
@@ -1866,6 +1898,15 @@ if [ "$CMM_AVAILABLE" = "true" ] && [ -n "$REPO_ROOT" ]; then
   # to index the root, and a subtree index produces a name that will not match.
   CMM_PROJECT="${REPO_ROOT#/}"; CMM_PROJECT="${CMM_PROJECT//\//-}"
 fi
+# With targets.<t>.worktree the code under review is in the round's own tree; the
+# target's checkout under REPO_ROOT is the untouched base. Indexing REPO_ROOT would
+# report "fresh" over the wrong code, so the tree is indexed and named instead: its
+# own CMM project (first round a full index, later rounds incremental).
+CMM_ROOT="$REPO_ROOT"
+if [ "$TARGET_WORKTREE" = "true" ] && [ -n "$CMM_PROJECT" ]; then
+  CMM_ROOT="$TARGET_ABS"
+  CMM_PROJECT="${CMM_ROOT#/}"; CMM_PROJECT="${CMM_PROJECT//\//-}"
+fi
 # CMM index freshness. A lens can only trust get_code_snippet and trace_path if the
 # graph shows the code under review; one built before this MR's latest commits
 # returns old bodies and old callers, and lenses that suspect it fall back to
@@ -1886,7 +1927,7 @@ if [ "$CMM_AVAILABLE" = "true" ] && [ -n "$CMM_PROJECT" ]; then
     while IFS= read -r _a; do _cmm_args+=("$_a"); done < <(printf '%s' "$_cmm_argv" | jq -r '.[]')
     # macOS has no timeout(1); perl's alarm survives the exec and kills a hung index.
     _cmm_out=$(perl -e 'alarm shift; exec @ARGV' 180 "${_cmm_args[@]}" \
-                 cli --quiet --json index_repository "$(jq -nc --arg r "$REPO_ROOT" '{repo_path: $r}')" \
+                 cli --quiet --json index_repository "$(jq -nc --arg r "$CMM_ROOT" '{repo_path: $r}')" \
                  2>/dev/null)
     _cmm_st=$(printf '%s' "$_cmm_out" | jq -r --arg p "$CMM_PROJECT" \
       '.structuredContent | if .project == $p then .status else "wrong-project:\(.project)" end' 2>/dev/null)
@@ -2276,6 +2317,7 @@ fi
 PREFLIGHT_JSON=$(jq -n \
   --argjson mr "$MR_NUMBER" \
   --arg target "$TARGET" --arg target_path "$TARGET_PATH" --arg target_abs "$TARGET_ABS" \
+  --argjson target_worktree "$TARGET_WORKTREE" --arg checkout_abs "$CHECKOUT_ABS" \
   --arg remote "$REMOTE" --arg scope "$SCOPE" \
   --argjson security_stage "$SECURITY_STAGE" \
   --arg forge "$FORGE" --arg forge_cli "$FORGE_CLI" \
@@ -2335,6 +2377,7 @@ PREFLIGHT_JSON=$(jq -n \
   --argjson warnings "$WARNINGS_JSON" \
   '{
     mr: $mr, target: $target, target_path: $target_path, target_abs: $target_abs,
+    target_worktree: $target_worktree, checkout_abs: $checkout_abs,
     remote: $remote, scope: $scope,
     security_stage: $security_stage,
     forge: $forge, forge_cli: $forge_cli,

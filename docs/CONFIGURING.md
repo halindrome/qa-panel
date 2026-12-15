@@ -99,6 +99,20 @@ are **tags, not lens names**; each enables the lens beside it:
 | `ui` | `ui-styling` | design tokens and shared components, framework render rules, accessibility basics |
 | `perf` | `performance` | no material regression on hot paths or scaling dimensions |
 
+`worktree: true` (per target, default off) runs each MR's rounds in a detached worktree
+of the target's checkout, at `<qa_scratch>/wt`, instead of checking the MR branch out in
+the checkout itself. The checkout is never moved, and since the concurrent-round guard
+keys on the tree's path, rounds for several MRs on one target can run at once. Later
+rounds of the same MR reuse the tree. `preflight.json` reports the tree as `target_abs`
+and the configured checkout as `checkout_abs`. When codebase-memory-mcp is available, the
+tree (not the repo root) is what preflight indexes and names to the lenses as their CMM
+project, so the graph shows the MR's code: a full index on the first round (about 11 s for a
+42k-node repo), incremental afterwards. Delete that project when the tree goes. Verify runs in that fresh tree, so a
+target whose tests need installed dependencies must have a `verify.command` that installs
+them. Remove a tree with `git -C <checkout> worktree remove --force <tree>` once its MR
+is closed. The tree keeps the MR branch checked out, so nothing else can check that
+branch out meanwhile.
+
 The three core lenses — `contract-security`, `regression-edges`, `test-quality` — always
 run. Every lens's shipped text is generic; to teach a lens your project's own rules, see
 [`lenses`](#lenses--project-conventions-per-lens).

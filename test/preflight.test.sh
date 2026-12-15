@@ -631,6 +631,40 @@ eq "QA_ALLOW_CONCURRENT bypasses"      "$?" "0"
 rm -rf "$sroot2" "$r"
 
 # ---------------------------------------------------------------------------
+echo "[targets.<t>.worktree — each MR's round gets its own tree]"
+# The checkout sits on its base branch, as a monorepo's submodule does; the round
+# must neither move it nor be refused because another MR's round is live on it.
+r=$(mkfixture "feature/x" "main" '.targets.mono.worktree = true')
+git -C "$r/repo" switch -q main
+sroot3=$(mktemp -d)
+out=$(QA_CYCLE_SCRATCH_ROOT="$sroot3" run_preflight "$r" 73 mono); rc=$?
+eq "worktree round -> exit 0"            "$rc" "0"
+eq "  target_abs is the scratch tree"    "$(jq -r '.target_abs' <<<"$out")" "$(cd "$(jq -r '.qa_scratch' <<<"$out")/wt" && pwd -P)"
+eq "  checkout_abs is the checkout"      "$(jq -r '.checkout_abs' <<<"$out")" "$(cd "$r/repo" && pwd -P)"
+eq "  target_worktree flag emitted"      "$(jq -r '.target_worktree' <<<"$out")" "true"
+eq "  checkout not moved"                "$(git -C "$r/repo" rev-parse --abbrev-ref HEAD)" "main"
+eq "  tree is at the MR head"            "$(git -C "$(jq -r '.target_abs' <<<"$out")" rev-parse HEAD)" "$(git -C "$r/remote.git" rev-parse feature/x)"
+# A second MR on the SAME target while round 1 of !73 is live (its status file is
+# fresh, phase=preflight): without the option the gate refuses it (exit 2).
+git -C "$r/repo" branch -q feature/y main; git -C "$r/repo" push -q origin feature/y
+sed -i.bak 's#feature/x#feature/y#g' "$r/bin/glab"
+out2=$(QA_CYCLE_SCRATCH_ROOT="$sroot3" run_preflight "$r" 74 mono); rc=$?
+eq "parallel MR on same target -> exit 0" "$rc" "0"
+eq "  in a different tree"               "$( [ "$(jq -r '.target_abs' <<<"$out2")" != "$(jq -r '.target_abs' <<<"$out")" ] && echo yes || echo no )" "yes"
+eq "  checkout still not moved"          "$(git -C "$r/repo" rev-parse --abbrev-ref HEAD)" "main"
+# The next round of !73 finds its scratch and reuses the same tree.
+sed -i.bak 's#feature/y#feature/x#g' "$r/bin/glab"
+out3=$(QA_CYCLE_SCRATCH_ROOT="$sroot3" run_preflight "$r" 73 mono); rc=$?
+eq "next round reuses the tree -> exit 0" "$rc" "0"
+eq "  same path"                         "$(jq -r '.target_abs' <<<"$out3")" "$(jq -r '.target_abs' <<<"$out")"
+# Control: the option off, same setup -> the gate refuses the parallel MR.
+r2=$(mkfixture "feature/x" "main"); git -C "$r2/repo" switch -q main; sroot4=$(mktemp -d)
+QA_CYCLE_SCRATCH_ROOT="$sroot4" run_preflight "$r2" 73 mono >/dev/null
+QA_CYCLE_SCRATCH_ROOT="$sroot4" run_preflight "$r2" 74 mono >/dev/null; rc=$?
+eq "control: option off -> exit 2"       "$rc" "2"
+rm -rf "$sroot3" "$sroot4" "$r" "$r2"
+
+# ---------------------------------------------------------------------------
 echo "[round progress — a stalled panel must not look like a working one]"
 r=$(mkfixture "feature/x" "main"); out=$(run_preflight "$r" 73 mono); note_scratch "$out"
 st=$(jq -r '.status_path' <<<"$out")
