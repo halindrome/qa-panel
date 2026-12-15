@@ -120,9 +120,11 @@ neither a remote nor the MR's head has). The removal is `lib/qa-cleanup.sh`, whi
 directly: `qa-cleanup.sh <scratch-dir>...` or `qa-cleanup.sh --sweep [--checkout <dir>]`
 (every `qa-cycle-*` dir under the scratch root, plain rounds included). It prints
 `{"removed":[…],"kept":[…]}`, never touches an open MR, and takes a per-dir lock, so a
-caller and preflight can run it at once. A plain `--sweep` also clears dirs whose MR
-it cannot look up (no readable `preflight.json`, or a checkout that no longer exists)
-once nothing in them has changed for 7 days, unless they hold a `wt/`. Do not also remove trees yourself. The tree stays detached at the MR head and never checks the branch out, so
+caller and preflight can run it at once. It also clears a dir whose MR it cannot look
+up (no readable `preflight.json`, or a checkout that no longer exists) once nothing in
+it has changed for 7 days, unless it holds a `wt/`. A dir named on the command line or
+found by a plain `--sweep` qualifies; a `--checkout` sweep skips such dirs, since they
+match no checkout. Do not also remove trees yourself. The tree stays detached at the MR head and never checks the branch out, so
 the author can keep the branch open in their own checkout or worktree; fixes are pushed
 with `git push <remote> HEAD:refs/heads/<branch>`. A force-pushed MR is followed. A tree
 holding uncommitted changes, or commits the remote never had, is not moved: preflight

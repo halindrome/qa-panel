@@ -856,13 +856,16 @@ mv "$r2/repo" "$r2/repo.gone"
 out=$(cl "$sd85")
 eq "checkout gone, recent -> kept, naming the path" "$(jq -r '[.kept[] | select(.mr == 85 and (.reason | test("^checkout /.+ is gone; changed within")))] | length' <<<"$out")" "1"
 old "$sd85"
-cl --sweep --checkout "$r/repo" >/dev/null
-eq "--checkout leaves an unmatched orphan"   "$( [ -d "$sroot9/qa-cycle-0000-98" ] && echo kept)" "kept"
+out=$(cl --sweep --checkout "$r/repo")
+eq "--checkout leaves an unmatched orphan, silently" "$( [ -d "$sroot9/qa-cycle-0000-98" ] && jq -c '[.kept[], .removed[] | select(.mr == 98)]' <<<"$out")" "[]"
+# A dangling wt symlink still counts as a tree: the dir is kept.
+mkdir "$sroot9/qa-cycle-0000-96"; ln -s /nonexistent/qa-wt "$sroot9/qa-cycle-0000-96/wt"; old "$sroot9/qa-cycle-0000-96"
 out=$(cl --sweep)
 eq "quiet orphans -> removed, reported"      "$(jq -c '[.removed[].mr] | sort' <<<"$out")" "[85,98]"
 eq "  no preflight.json: dir gone"           "$( [ -e "$sroot9/qa-cycle-0000-98" ] && echo present || echo gone)" "gone"
 eq "  checkout gone: dir gone"               "$( [ -e "$sd85" ] && echo present || echo gone)" "gone"
 eq "quiet orphan holding wt/ -> kept"        "$( [ -d "$sroot9/qa-cycle-0000-97/wt" ] && jq -r '[.kept[] | select(.mr == 97 and (.reason | contains("holds a tree")))] | length' <<<"$out")" "1"
+eq "quiet orphan with a dangling wt link -> kept" "$( [ -L "$sroot9/qa-cycle-0000-96/wt" ] && jq -r '[.kept[] | select(.mr == 96 and (.reason | contains("holds a tree")))] | length' <<<"$out")" "1"
 unset -f cl old; rm -rf "$sroot9" "$r" "$r2"
 
 # GitHub: the PR's headRefOid is what exempts a squash-merged tree's local commit.
