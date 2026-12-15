@@ -53,6 +53,7 @@ forge_view_mr() {
     author:         { username: (.author.username // "") },
     source_branch:  (.source_branch // ""),
     target_branch:  (.target_branch // ""),
+    head_sha:       (.sha // ""),
     state:          (.state // ""),
     draft:          (.draft // false),
     changes_count:  (.changes_count // ""),

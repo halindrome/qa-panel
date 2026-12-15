@@ -101,6 +101,7 @@ mkfixture() {
   # the exact failure documented in this file's header. The `glab` binary on
   # $PATH is what gets stubbed instead, one layer lower.
   cp "$REPO_SRC/lib/forge.sh" "$REPO_SRC/lib/forge-gitlab.sh" "$REPO_SRC/lib/forge-github.sh" "$plugin/lib/"
+  cp "$REPO_SRC/lib/qa-cleanup.sh" "$plugin/lib/"   # preflight runs the real cleanup
   # Likewise the REAL verify detector: preflight shells out to it, and a stub here
   # would assert against a copy of the logic instead of the logic.
   cp "$REPO_SRC/lib/detect-verify.sh" "$plugin/lib/"
@@ -167,13 +168,16 @@ SH
   #   GLAB_STUB_APPROVER  -> a username to place in approval_state (MR_APPROVED seed)
   #   GLAB_STUB_NOTES     -> raw JSON array for the notes endpoint (round derivation)
   #   GLAB_STUB_NOTES_EXIT-> non-zero to make the notes probe FAIL (round_probe_failed)
+  #   GLAB_STUB_MERGED    -> space-separated MR numbers that report state "merged"
+  #   GLAB_STUB_SHA       -> the MR head sha `mr view` reports
   cat > "$bin/glab" <<SH
 #!/usr/bin/env bash
 case "\$*" in
   *"auth status"*)  echo "Logged in to gitlab.com as \${GLAB_STUB_USER:-devuser}" >&2 ;;
-  *"mr view"*)      jq -nc --arg s "$src_branch" --arg t "$tgt_branch" \
+  *"mr view"*)      st=opened; case " \${GLAB_STUB_MERGED:-} " in *" \$3 "*) st=merged ;; esac
+                    jq -nc --arg s "$src_branch" --arg t "$tgt_branch" --arg st "\$st" --arg sha "\${GLAB_STUB_SHA:-}" \
                       --arg title "\${GLAB_STUB_TITLE:-t}" --arg desc "\${GLAB_STUB_DESC:-d}" \
-                      '{title:\$title,author:{username:"devuser"},source_branch:\$s,target_branch:\$t,state:"opened",draft:false,changes_count:"1",description:\$desc,head_pipeline:{status:"success"}}' ;;
+                      '{title:\$title,author:{username:"devuser"},source_branch:\$s,target_branch:\$t,sha:\$sha,state:\$st,draft:false,changes_count:"1",description:\$desc,head_pipeline:{status:"success"}}' ;;
   *approval_state*) if [ -n "\${GLAB_STUB_APPROVER:-}" ]; then
                       jq -nc --arg u "\$GLAB_STUB_APPROVER" '{rules:[],approved_by:[{user:{username:\$u}}]}'
                     else echo '{"rules":[],"approved_by":[]}'; fi ;;
@@ -510,6 +514,10 @@ rm -rf "$r"
 mkcmmstub() {  # $1 = fixture root; FAKE_CMM=indexed|error|wrong at run time
   cat > "$1/bin/fakecmm" <<'STUB'
 #!/usr/bin/env bash
+case "$*" in *delete_project*)
+  printf '%s\n' "${@: -1}" >> "$FAKE_CMM_LOG.del"
+  jq -c '{structuredContent: {project: .project, status: "deleted"}}' <<<"${@: -1}"; exit 0 ;;
+esac
 printf '%s\n' "$*" > "$FAKE_CMM_LOG"
 repo=$(printf '%s' "${@: -1}" | jq -r '.repo_path')
 proj="${repo#/}"; proj="${proj//\//-}"
@@ -741,6 +749,59 @@ eq "  status field 8 is the tree"            "$(cut -d'|' -f8 "$(jq -r '.qa_scra
 eq "  statusline shows it in the checkout"   "$(QA_CYCLE_SCRATCH_ROOT="$sroot6" bash "$REPO_SRC/lib/statusline-fragment.sh" "$(cd "$r/repo" && pwd -P)")" "QA !73 mono r1"
 eq "  ...and not in an unrelated project"    "$(QA_CYCLE_SCRATCH_ROOT="$sroot6" bash "$REPO_SRC/lib/statusline-fragment.sh" /nonexistent/elsewhere | wc -c | tr -d ' ')" "0"
 rm -rf "$sroot6" "$r"
+
+# Each round sweeps the trees of merged/closed MRs on its checkout: the tree, its
+# CMM project and its scratch dir. A tree with a live round, an open MR, or work
+# the forge never saw stays.
+r=$(mkfixture "feature/x" "main" '.targets.mono.worktree = true'); mkcmmstub "$r"; sroot8=$(mktemp -d)
+pf() { FAKE_CMM=indexed FAKE_CMM_LOG="$r/cmm.log" QA_CYCLE_SCRATCH_ROOT="$sroot8" run_preflight "$r" "$@"; }
+o=$(pf 73 mono); wt73=$(jq -r '.target_abs' <<<"$o"); sd73=$(jq -r '.qa_scratch' <<<"$o")
+o=$(pf 74 mono); wt74=$(jq -r '.target_abs' <<<"$o"); sd74=$(jq -r '.qa_scratch' <<<"$o")
+git -C "$wt74" -c user.email=t@t.t -c user.name=t commit -q --allow-empty -m squashed-only
+o=$(pf 76 mono); wt76=$(jq -r '.target_abs' <<<"$o"); sd76=$(jq -r '.qa_scratch' <<<"$o")
+echo new > "$wt76/new.txt"; bash "$REPO_SRC/lib/set-phase.sh" "$sd76" done
+out=$(GLAB_STUB_MERGED="73 74" pf 75 mono)
+eq "merged MR whose round is live -> tree kept" "$( [ -d "$wt73" ] && echo kept)" "kept"
+bash "$REPO_SRC/lib/set-phase.sh" "$sd73" done; bash "$REPO_SRC/lib/set-phase.sh" "$sd74" done
+out=$(GLAB_STUB_MERGED="74" pf 75 mono)
+eq "open MR -> tree kept"                    "$( [ -d "$wt73" ] && echo kept)" "kept"
+out=$(GLAB_STUB_MERGED="73 74 76" pf 75 mono); rc=$?
+eq "finished round, merged MR -> exit 0"     "$rc" "0"
+eq "an untracked file -> tree kept"          "$( [ -f "$wt76/new.txt" ] && echo kept)" "kept"
+eq "  and named in a warning"                "$(jq -r '[.warnings[] | select(startswith("worktree_kept:!76"))] | length' <<<"$out")" "1"
+eq "  reported removed"                      "$(jq -c '.worktrees_removed' <<<"$out")" "[73]"
+eq "  tree gone"                             "$( [ -e "$wt73" ] && echo present || echo gone)" "gone"
+eq "  scratch dir gone"                      "$( [ -e "$sd73" ] && echo present || echo gone)" "gone"
+eq "  unregistered from the checkout"        "$(git -C "$r/repo" worktree list --porcelain | grep -c "^worktree $wt73\$")" "0"
+p73="${wt73#/}"; eq "  its CMM project deleted"   "$(jq -r '.project' "$r/cmm.log.del")" "${p73//\//-}"
+eq "a commit on no remote -> tree kept"      "$( [ -d "$wt74" ] && echo kept)" "kept"
+eq "  and named in a warning"                "$(jq -r '[.warnings[] | select(startswith("worktree_kept:!74") and contains("commits on no remote"))] | length' <<<"$out")" "1"
+# Squash-merged with the branch deleted: the commit is on no remote, but it IS
+# the MR's head on the forge, so nothing is lost.
+out=$(GLAB_STUB_MERGED="74" GLAB_STUB_SHA="$(git -C "$wt74" rev-parse HEAD)" pf 75 mono)
+eq "HEAD is the forge's MR head -> removed"  "$(jq -c '.worktrees_removed' <<<"$out")" "[74]"
+eq "  tree gone"                             "$( [ -e "$wt74" ] && echo present || echo gone)" "gone"
+eq "  the running MR's own tree stays"       "$( [ -d "$(jq -r '.target_abs' <<<"$out")" ] && echo kept)" "kept"
+unset -f pf; rm -rf "$sroot8" "$r"
+
+# qa-cleanup.sh called directly, as a runbook does after a merge: it removes a
+# plain (non-worktree) round's scratch dir too, reports what it did, and never
+# touches an open MR, a dir it did not make, or anything on a usage error.
+r=$(mkfixture "feature/x" "main"); sroot9=$(mktemp -d)
+cl() { ( cd /; PATH="$r/bin:$PATH" QA_CMM_CLI='[]' QA_CYCLE_SCRATCH_ROOT="$sroot9" bash "$REPO_SRC/lib/qa-cleanup.sh" "$@" 2>/dev/null ); }
+sd80=$(QA_CYCLE_SCRATCH_ROOT="$sroot9" run_preflight "$r" 80 mono | jq -r '.qa_scratch'); bash "$REPO_SRC/lib/set-phase.sh" "$sd80" done
+sd81=$(QA_CYCLE_SCRATCH_ROOT="$sroot9" run_preflight "$r" 81 mono | jq -r '.qa_scratch'); bash "$REPO_SRC/lib/set-phase.sh" "$sd81" done
+mkdir "$sroot9/unrelated"
+out=$(GLAB_STUB_MERGED="80" cl "$sd80" "$sd81" "$sroot9/unrelated"); rc=$?
+eq "cleanup of a merged MR's scratch -> exit 0" "$rc" "0"
+eq "  reports it removed"                    "$(jq -c '[.removed[].mr]' <<<"$out")" "[80]"
+eq "  its scratch dir is gone"               "$( [ -e "$sd80" ] && echo present || echo gone)" "gone"
+eq "  the open MR's stays, unreported"       "$( [ -d "$sd81" ] && jq -c '.kept' <<<"$out")" "[]"
+eq "  a dir it did not make is untouched"    "$( [ -d "$sroot9/unrelated" ] && echo kept)" "kept"
+out=$(GLAB_STUB_MERGED="81" cl --sweep); rc=$?
+eq "--sweep -> exit 0, removes the merged one" "$rc:$(jq -c '[.removed[].mr]' <<<"$out")" "0:[81]"
+cl >/dev/null; eq "no dirs, no --sweep -> exit 2"   "$?" "2"
+unset -f cl; rm -rf "$sroot9" "$r"
 
 # ---------------------------------------------------------------------------
 echo "[round progress — a stalled panel must not look like a working one]"

@@ -1990,6 +1990,31 @@ if [ "$CMM_AVAILABLE" = "true" ] && [ -n "$CMM_PROJECT" ]; then
   [ "$CMM_INDEX_STATE" = "fresh" ] || \
     WARNINGS+=("cmm_index_not_fresh:${CMM_INDEX_STATE} (lenses are told the graph may predate this MR's HEAD)")
 fi
+
+# targets.<t>.worktree: remove what earlier rounds on this checkout left behind
+# (tree, CMM project, scratch dir) once their MR is merged or closed. Each tree is
+# a full copy of the repo plus whatever verify installed, so they must not pile
+# up. lib/qa-cleanup.sh owns the removal and every rule about what it keeps; a
+# runbook calls the same script after a merge, and its lock lets both run at once.
+WT_SWEPT_JSON='[]'
+if [ "$TARGET_WORKTREE" = "true" ]; then
+  _cmm_cli_json='[]'
+  [ "$CMM_AVAILABLE" = "true" ] && _cmm_cli_json=$(printf '%s' "$LENS_MCP_JSON" \
+    | jq -c '.mcpServers["codebase-memory-mcp"] // empty | [.command] + (.args // [])' 2>/dev/null)
+  _cl_err=$(mktemp)
+  _cl=$(QA_CMM_CLI="${_cmm_cli_json:-[]}" QA_CYCLE_SCRATCH_ROOT="$QA_SCRATCH_ROOT" \
+          bash "$PLUGIN_ROOT/lib/qa-cleanup.sh" --sweep --checkout "$CHECKOUT_ABS" --skip "$QA_SCRATCH" 2>"$_cl_err")
+  if _r=$(printf '%s' "$_cl" | jq -ce '[.removed[].mr]' 2>/dev/null); then
+    WT_SWEPT_JSON="$_r"
+    while IFS= read -r _k; do WARNINGS+=("worktree_kept:$_k"); done \
+      < <(printf '%s' "$_cl" | jq -r '.kept[] | "!\(.mr): \(.reason) (\(.scratch))"')
+  else
+    WARNINGS+=("worktree_cleanup_failed: $(tr '\n' ' ' < "$_cl_err")")
+  fi
+  while IFS= read -r _k; do [ -n "$_k" ] && WARNINGS+=("worktree_cleanup: $_k"); done < "$_cl_err"
+  rm -f "$_cl_err"
+fi
+
 if [ "$CMM_AVAILABLE" = "true" ] || [ "$CTX_AVAILABLE" = "true" ]; then
   {
     echo "**Code navigation — MANDATORY. The tools below ARE available in your"
@@ -2377,6 +2402,7 @@ PREFLIGHT_JSON=$(jq -n \
   --argjson mr "$MR_NUMBER" \
   --arg target "$TARGET" --arg target_path "$TARGET_PATH" --arg target_abs "$TARGET_ABS" \
   --argjson target_worktree "$TARGET_WORKTREE" --arg checkout_abs "$CHECKOUT_ABS" \
+  --argjson worktrees_removed "$WT_SWEPT_JSON" \
   --arg remote "$REMOTE" --arg scope "$SCOPE" \
   --argjson security_stage "$SECURITY_STAGE" \
   --arg forge "$FORGE" --arg forge_cli "$FORGE_CLI" \
@@ -2437,6 +2463,7 @@ PREFLIGHT_JSON=$(jq -n \
   '{
     mr: $mr, target: $target, target_path: $target_path, target_abs: $target_abs,
     target_worktree: $target_worktree, checkout_abs: $checkout_abs,
+    worktrees_removed: $worktrees_removed,
     remote: $remote, scope: $scope,
     security_stage: $security_stage,
     forge: $forge, forge_cli: $forge_cli,

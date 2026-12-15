@@ -108,10 +108,18 @@ as `target_abs` (the same subdirectory, for a target that is one) and the config
 checkout as `checkout_abs`; the statusline matches the round to the checkout. When codebase-memory-mcp is available, the
 tree (not the repo root) is what preflight indexes and names to the lenses as their CMM
 project, so the graph shows the MR's code: a full index on the first round (about 11 s for a
-42k-node repo), incremental afterwards. Delete that project when the tree goes. Verify runs in that fresh tree, so a
+42k-node repo), incremental afterwards. Verify runs in that fresh tree, so a
 target whose tests need installed dependencies must have a `verify.command` that installs
-them. Remove a tree with `git -C <checkout> worktree remove --force <tree>` once its MR
-is closed. The tree stays detached at the MR head and never checks the branch out, so
+them. Every round removes what earlier rounds on this checkout left once their MR is
+merged or closed (the tree, its CMM project, the scratch dir) and lists those MRs in
+`preflight.json` as `worktrees_removed`. Anything kept is named in a `worktree_kept`
+warning: a live round, an MR whose state cannot be read, or a tree holding work
+(uncommitted or untracked files, or commits that neither a remote nor the MR's head
+has). The removal is `lib/qa-cleanup.sh`, which callers such as a post-merge script run
+directly: `qa-cleanup.sh <scratch-dir>...` or `qa-cleanup.sh --sweep [--checkout <dir>]`
+(every `qa-cycle-*` dir under the scratch root, plain rounds included). It prints
+`{"removed":[…],"kept":[…]}`, never touches an open MR, and takes a per-dir lock, so a
+caller and preflight can run it at once. Do not also remove trees yourself. The tree stays detached at the MR head and never checks the branch out, so
 the author can keep the branch open in their own checkout or worktree; fixes are pushed
 with `git push <remote> HEAD:refs/heads/<branch>`. A force-pushed MR is followed. A tree
 holding uncommitted changes, or commits the remote never had, is not moved: preflight
