@@ -85,7 +85,9 @@ removed() {
 # outlasts any live round and spares a paused cycle's observations.md.
 ORPHAN_DAYS=7
 orphan() {
-  [ "${mr:-null}" = null ] && mr=$(n=${sd##*-}; case "$n" in *[!0-9]*|'') echo null ;; *) echo "$n" ;; esac)
+  if [ "${mr:-null}" = null ]; then
+    mr=${sd##*-}; case "$mr" in ''|*[!0-9]*) mr=null ;; esac
+  fi
   if [ -e "$sd/wt" ] || [ -L "$sd/wt" ]; then keep "$1; it holds a tree (wt/), so it is left for you"; return; fi
   if [ -n "$(find "$sd" -mmin -$(( ORPHAN_DAYS * 1440 )) -print -quit 2>/dev/null)" ]; then
     keep "$1; changed within the last $ORPHAN_DAYS days"; return
