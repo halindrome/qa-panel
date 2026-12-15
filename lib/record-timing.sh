@@ -31,6 +31,9 @@ if [ -z "${TARGET_ABS:-}" ] && [ -f "$S/preflight.json" ]; then
   TARGET_ABS=$(jq -r '.target_abs // empty' "$S/preflight.json" 2>/dev/null)
 fi
 [ -n "${TARGET_ABS:-}" ] || exit 0
+# A targets.<t>.worktree round runs in a per-MR tree; its history belongs to the checkout.
+CHECKOUT_ABS=$(jq -r '.checkout_abs // empty' "$S/preflight.json" 2>/dev/null)
+[ -n "$CHECKOUT_ABS" ] && TARGET_ABS="$CHECKOUT_ABS"
 
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }
 

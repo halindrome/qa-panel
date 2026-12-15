@@ -112,10 +112,11 @@ project, so the graph shows the MR's code: a full index on the first round (abou
 target whose tests need installed dependencies must have a `verify.command` that installs
 them. Every round removes what earlier rounds on this checkout left once their MR is
 merged or closed (the tree, its CMM project, the scratch dir) and lists those MRs in
-`preflight.json` as `worktrees_removed`. Anything kept is named in a `worktree_kept`
-warning: a live round, an MR whose state cannot be read, or a tree holding work
-(uncommitted or untracked files, or commits that neither a remote nor the MR's head
-has). The removal is `lib/qa-cleanup.sh`, which callers such as a post-merge script run
+`preflight.json` as `worktrees_removed`. A live round, an open MR, a dir another user
+owns, and a dir another cleanup holds locked are left alone silently. Anything else kept
+is named, with its reason, in a `worktree_kept` warning: for example an MR whose state
+cannot be read, or a tree holding work (uncommitted or untracked files, or commits that
+neither a remote nor the MR's head has). The removal is `lib/qa-cleanup.sh`, which callers such as a post-merge script run
 directly: `qa-cleanup.sh <scratch-dir>...` or `qa-cleanup.sh --sweep [--checkout <dir>]`
 (every `qa-cycle-*` dir under the scratch root, plain rounds included). It prints
 `{"removed":[…],"kept":[…]}`, never touches an open MR, and takes a per-dir lock, so a

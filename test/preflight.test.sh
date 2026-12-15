@@ -170,11 +170,13 @@ SH
   #   GLAB_STUB_NOTES_EXIT-> non-zero to make the notes probe FAIL (round_probe_failed)
   #   GLAB_STUB_MERGED    -> space-separated MR numbers that report state "merged"
   #   GLAB_STUB_SHA       -> the MR head sha `mr view` reports
+  #   GLAB_STUB_VIEW_FAIL -> space-separated MR numbers whose `mr view` fails
   cat > "$bin/glab" <<SH
 #!/usr/bin/env bash
 case "\$*" in
   *"auth status"*)  echo "Logged in to gitlab.com as \${GLAB_STUB_USER:-devuser}" >&2 ;;
-  *"mr view"*)      st=opened; case " \${GLAB_STUB_MERGED:-} " in *" \$3 "*) st=merged ;; esac
+  *"mr view"*)      case " \${GLAB_STUB_VIEW_FAIL:-} " in *" \$3 "*) echo "stub mr view failure" >&2; exit 1 ;; esac
+                    st=opened; case " \${GLAB_STUB_MERGED:-} " in *" \$3 "*) st=merged ;; esac
                     jq -nc --arg s "$src_branch" --arg t "$tgt_branch" --arg st "\$st" --arg sha "\${GLAB_STUB_SHA:-}" \
                       --arg title "\${GLAB_STUB_TITLE:-t}" --arg desc "\${GLAB_STUB_DESC:-d}" \
                       '{title:\$title,author:{username:"devuser"},source_branch:\$s,target_branch:\$t,sha:\$sha,state:\$st,draft:false,changes_count:"1",description:\$desc,head_pipeline:{status:"success"}}' ;;
@@ -204,6 +206,8 @@ SH
   #   GH_STUB_APPROVER  -> a login to place in the reviews list (MR_APPROVED seed)
   #   GH_STUB_NOTES     -> raw JSON array for the issue-comments endpoint
   #   GH_STUB_NOTES_EXIT-> non-zero to make the notes probe FAIL
+  #   GH_STUB_MERGED    -> space-separated PR numbers that report state MERGED
+  #   GH_STUB_SHA       -> the PR head sha (headRefOid) `pr view` reports
   #   GH_STUB_ENVLOG    -> a path; every invocation appends the GH_REPO it saw.
   #                        Inert unless set, so it costs the other cases nothing.
   cat > "$bin/gh" <<SH
@@ -213,9 +217,10 @@ if [ -n "\${GH_STUB_ENVLOG:-}" ]; then
 fi
 case "\$*" in
   *"api user"*)     printf '%s' "\${GH_STUB_USER:-devuser}" ;;
-  *"pr view"*)      jq -nc --arg s "$src_branch" --arg t "$tgt_branch" \
+  *"pr view"*)      st=OPEN; case " \${GH_STUB_MERGED:-} " in *" \$3 "*) st=MERGED ;; esac
+                    jq -nc --arg s "$src_branch" --arg t "$tgt_branch" --arg st "\$st" --arg sha "\${GH_STUB_SHA:-}" \
                       --arg title "\${GH_STUB_TITLE:-t}" --arg body "\${GH_STUB_DESC:-d}" \
-                      '{title:\$title,author:{login:"devuser"},headRefName:\$s,baseRefName:\$t,state:"OPEN",isDraft:false,changedFiles:1,statusCheckRollup:[{conclusion:"SUCCESS"}],body:\$body}' ;;
+                      '{title:\$title,author:{login:"devuser"},headRefName:\$s,headRefOid:\$sha,baseRefName:\$t,state:\$st,isDraft:false,changedFiles:1,statusCheckRollup:[{conclusion:"SUCCESS"}],body:\$body}' ;;
   *"/reviews"*)     if [ -n "\${GH_STUB_APPROVER:-}" ]; then
                       jq -nc --arg u "\$GH_STUB_APPROVER" '[{user:{login:\$u},state:"APPROVED",submitted_at:"2026-01-01T00:00:00Z"}]'
                     else echo '[]'; fi ;;
@@ -778,10 +783,20 @@ eq "a commit on no remote -> tree kept"      "$( [ -d "$wt74" ] && echo kept)" "
 eq "  and named in a warning"                "$(jq -r '[.warnings[] | select(startswith("worktree_kept:!74") and contains("commits on no remote"))] | length' <<<"$out")" "1"
 # Squash-merged with the branch deleted: the commit is on no remote, but it IS
 # the MR's head on the forge, so nothing is lost.
-out=$(GLAB_STUB_MERGED="74" GLAB_STUB_SHA="$(git -C "$wt74" rev-parse HEAD)" pf 75 mono)
+# The running MR reads merged and its last round is done, so only --skip keeps
+# preflight from sweeping its own tree.
+sd75=$(jq -r '.qa_scratch' <<<"$out"); wt75=$(jq -r '.target_abs' <<<"$out")
+bash "$REPO_SRC/lib/set-phase.sh" "$sd75" done
+out=$(GLAB_STUB_MERGED="74 75" GLAB_STUB_SHA="$(git -C "$wt74" rev-parse HEAD)" pf 75 mono)
 eq "HEAD is the forge's MR head -> removed"  "$(jq -c '.worktrees_removed' <<<"$out")" "[74]"
 eq "  tree gone"                             "$( [ -e "$wt74" ] && echo present || echo gone)" "gone"
-eq "  the running MR's own tree stays"       "$( [ -d "$(jq -r '.target_abs' <<<"$out")" ] && echo kept)" "kept"
+eq "  the running MR's own tree stays"       "$( [ -d "$wt75" ] && echo kept)" "kept"
+# A cleanup that fails outright is a warning, never a silent "nothing to remove".
+printf '#!/usr/bin/env bash\necho boom >&2; exit 1\n' > "$r/plugin/lib/qa-cleanup.sh"
+out=$(pf 75 mono); rc=$?
+eq "cleanup fails -> round still runs"       "$rc" "0"
+eq "  and says so in a warning"              "$(jq -r '[.warnings[] | select(startswith("worktree_cleanup_failed:") and contains("boom"))] | length' <<<"$out")" "1"
+eq "  reports nothing removed"               "$(jq -c '.worktrees_removed' <<<"$out")" "[]"
 unset -f pf; rm -rf "$sroot8" "$r"
 
 # qa-cleanup.sh called directly, as a runbook does after a merge: it removes a
@@ -801,7 +816,50 @@ eq "  a dir it did not make is untouched"    "$( [ -d "$sroot9/unrelated" ] && e
 out=$(GLAB_STUB_MERGED="81" cl --sweep); rc=$?
 eq "--sweep -> exit 0, removes the merged one" "$rc:$(jq -c '[.removed[].mr]' <<<"$out")" "0:[81]"
 cl >/dev/null; eq "no dirs, no --sweep -> exit 2"   "$?" "2"
+# What it cannot judge it keeps, and says why.
+sd82=$(QA_CYCLE_SCRATCH_ROOT="$sroot9" run_preflight "$r" 82 mono | jq -r '.qa_scratch'); bash "$REPO_SRC/lib/set-phase.sh" "$sd82" done
+mkdir "$sroot9/qa-cycle-0000-99"
+out=$(GLAB_STUB_VIEW_FAIL="82" cl "$sd82" "$sroot9/qa-cycle-0000-99")
+eq "unreadable MR state -> kept, with the reason" "$(jq -r '[.kept[] | select(.mr == 82 and (.reason | contains("could not read")))] | length' <<<"$out")" "1"
+eq "  its dir stays, lock released"         "$( [ -d "$sd82" ] && [ ! -e "$sd82/.cleanup" ] && echo ok)" "ok"
+eq "no preflight.json -> kept, with the reason" "$(jq -r '[.kept[] | select(.reason == "no readable preflight.json")] | length' <<<"$out")" "1"
+# The lock: a held one is skipped, a killed run's (stale) one is taken, and a
+# signal mid-run releases it.
+mkdir "$sd82/.cleanup"
+out=$(GLAB_STUB_MERGED="82" cl "$sd82")
+eq "another cleanup holds the lock -> skipped" "$( [ -d "$sd82" ] && jq -c '.removed' <<<"$out")" "[]"
+rmdir "$sd82/.cleanup"
+mkdir "$r/slowbin"; printf '#!/usr/bin/env bash\nsleep 2; exec "%s/bin/glab" "$@"\n' "$r" > "$r/slowbin/glab"; chmod +x "$r/slowbin/glab"
+( cd /; PATH="$r/slowbin:$PATH" QA_CMM_CLI='[]' exec bash "$REPO_SRC/lib/qa-cleanup.sh" "$sd82" >/dev/null 2>&1 ) & clpid=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -d "$sd82/.cleanup" ] && break; sleep 0.2; done
+eq "  (the run under test holds the lock)"   "$( [ -d "$sd82/.cleanup" ] && echo held)" "held"
+kill -TERM "$clpid"; wait "$clpid" 2>/dev/null
+eq "a signalled cleanup releases its lock"   "$( [ -e "$sd82/.cleanup" ] && echo held || echo free)" "free"
+mkdir "$sd82/.cleanup"; touch -t 202001010000 "$sd82/.cleanup"
+out=$(GLAB_STUB_MERGED="82" cl "$sd82")
+eq "a stale lock -> taken, dir removed"      "$(jq -c '[.removed[].mr]' <<<"$out")" "[82]"
+# A wt symlinked out of the scratch dir is never force-removed.
+sd84=$(QA_CYCLE_SCRATCH_ROOT="$sroot9" run_preflight "$r" 84 mono | jq -r '.qa_scratch'); bash "$REPO_SRC/lib/set-phase.sh" "$sd84" done
+elsewhere=$(mktemp -d); mkdir "$elsewhere/.git"; ln -s "$elsewhere" "$sd84/wt"
+out=$(GLAB_STUB_MERGED="84" cl "$sd84")
+eq "wt symlinked elsewhere -> kept, with the reason" "$(jq -r '[.kept[] | select(.mr == 84 and (.reason | contains("outside")))] | length' <<<"$out")" "1"
+eq "  the target is untouched"               "$( [ -d "$elsewhere/.git" ] && echo kept)" "kept"
+rm -rf "$elsewhere"
 unset -f cl; rm -rf "$sroot9" "$r"
+
+# GitHub: the PR's headRefOid is what exempts a squash-merged tree's local commit.
+rg=$(mkfixture "feature/x" "main" '.targets.mono.worktree = true'); sroot10=$(mktemp -d)
+o=$(QA_FORGE=github QA_CYCLE_SCRATCH_ROOT="$sroot10" run_preflight "$rg" 90 mono)
+sd90=$(jq -r '.qa_scratch' <<<"$o"); wt90=$(jq -r '.target_abs' <<<"$o")
+git -C "$wt90" -c user.email=t@t.t -c user.name=t commit -q --allow-empty -m squashed-only
+bash "$REPO_SRC/lib/set-phase.sh" "$sd90" done
+clg() { ( cd /; PATH="$rg/bin:$PATH" QA_CMM_CLI='[]' bash "$REPO_SRC/lib/qa-cleanup.sh" "$@" 2>/dev/null ); }
+out=$(GH_STUB_MERGED="90" clg "$sd90")
+eq "GitHub: commit on no remote -> kept"     "$(jq -r '[.kept[] | select(.mr == 90 and (.reason | contains("commits on no remote")))] | length' <<<"$out")" "1"
+out=$(GH_STUB_MERGED="90" GH_STUB_SHA="$(git -C "$wt90" rev-parse HEAD)" clg "$sd90")
+eq "GitHub: HEAD is the PR's headRefOid -> removed" "$(jq -c '[.removed[].mr]' <<<"$out")" "[90]"
+eq "  tree gone"                             "$( [ -e "$wt90" ] && echo present || echo gone)" "gone"
+unset -f clg; rm -rf "$sroot10" "$rg"
 
 # ---------------------------------------------------------------------------
 echo "[round progress — a stalled panel must not look like a working one]"
@@ -924,6 +982,12 @@ eq "rounds accumulate"           "$(cat "$thome"/.config/qa-panel/timings/*.tsv 
 mkdir -p "$tdir/r3"; printf '706|x|1|done|6|6|%s|/repo/a|1200\n' "$base" > "$tdir/r3/status"
 HOME="$thome" bash "$REC" "$tdir/r3" >/dev/null 2>&1
 eq "no fanout stamp -> no row"   "$(cat "$thome"/.config/qa-panel/timings/*.tsv | wc -l | tr -d ' ')" "2"
+# A worktree round's status names its per-MR tree; its history files under the checkout.
+mkscratch "$tdir/r4" "$base" $((base+60))
+printf '707|rest-api|1|done|1|6|%s|/scratch/qa-cycle-x-707/wt|1200\n' "$base" > "$tdir/r4/status"
+echo '{"target_abs":"/scratch/qa-cycle-x-707/wt","checkout_abs":"/repo/a"}' > "$tdir/r4/preflight.json"
+HOME="$thome" bash "$REC" "$tdir/r4" >/dev/null 2>&1
+eq "worktree round -> the checkout's history" "$(ls "$thome"/.config/qa-panel/timings/ | wc -l | tr -d ' '):$(tail -1 "$thome"/.config/qa-panel/timings/*.tsv | awk -F'\t' '{print $2}')" "1:/repo/a"
 rm -rf "$tdir" "$thome"
 
 # ---------------------------------------------------------------------------

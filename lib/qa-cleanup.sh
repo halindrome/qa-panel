@@ -17,11 +17,14 @@
 # and not done), its preflight.json or checkout is unreadable, its MR state cannot be
 # read, the MR is open, or its tree holds work -- uncommitted or untracked files
 # (`worktree remove --force` would discard them), or a HEAD that neither a remote ref
-# nor the forge's MR head names. Another cleanup working on the same dir (a lock) is
-# skipped, so concurrent callers cannot race.
+# nor the forge's MR head names, or a `wt` that resolves outside its scratch dir. A dir
+# another user owns is skipped (a shared /tmp holds other people's rounds). Another
+# cleanup working on the same dir (its .cleanup lock) is skipped, so concurrent
+# callers cannot race; a lock is released on exit or signal, and one older than
+# LOCK_STALE seconds is taken as the leftover of a killed run.
 #
 # stdout: {"removed":[{mr,project,scratch}],"kept":[{mr,project,scratch,reason}]}
-# "kept" omits open MRs and live rounds: those are not leftovers yet.
+# "kept" omits open MRs, live rounds and locked dirs: those are not leftovers yet.
 # Exit 0 whatever was kept; 2 on a usage error.
 #
 # CMM: $QA_CMM_CLI is the server's launch argv as a JSON array ('[]' = none);
@@ -57,10 +60,16 @@ elif command -v codebase-memory-mcp >/dev/null 2>&1; then
   CMM_CLI=(codebase-memory-mcp)
 fi
 
-REMOVED='[]'; KEPT='[]'
+REMOVED='[]'; KEPT='[]'; LOCK=""
+LOCK_STALE=3600   # ponytail: age-based staleness; a cleanup outliving it (hung forge call) could be raced
+unlock() { [ -n "$LOCK" ] && rmdir "$LOCK" 2>/dev/null; LOCK=""; }
+trap unlock EXIT
+trap 'exit 130' INT TERM HUP     # so the EXIT trap runs on a signal too
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }
 keep() {  # $1 reason
   KEPT=$(jq -c --argjson m "${mr:-null}" --arg p "${project:-}" --arg s "$sd" --arg r "$1" \
     '. + [{mr: $m, project: $p, scratch: $s, reason: $r}]' <<<"$KEPT")
+  unlock
 }
 
 for sd in ${DIRS[@]+"${DIRS[@]}"}; do
@@ -68,6 +77,7 @@ for sd in ${DIRS[@]+"${DIRS[@]}"}; do
   sd=$(cd "$sd" 2>/dev/null && pwd -P) || continue           # already gone: nothing to do
   case "${sd##*/}" in qa-cycle-*-[0-9]*) ;; *) continue ;; esac   # never a dir we did not make
   [ -n "$SKIP" ] && [ "$sd" = "$SKIP" ] && continue
+  [ -O "$sd" ] || continue                                    # another user's round
   pf="$sd/preflight.json"
   if ! jq -e . "$pf" >/dev/null 2>&1; then
     [ -n "$ONLY_CHECKOUT" ] || keep "no readable preflight.json"; continue
@@ -81,36 +91,47 @@ for sd in ${DIRS[@]+"${DIRS[@]}"}; do
   # A live round: the same rule as preflight's concurrent-round guard.
   if [ -f "$sd/status" ]; then
     IFS='|' read -r _ _ _ ph _ _ _ _ ls < "$sd/status"
-    mt=$(stat -c %Y "$sd/status" 2>/dev/null || stat -f %m "$sd/status" 2>/dev/null || echo 0)
+    mt=$(mtime "$sd/status")
     case "${ls:-}" in ''|*[!0-9]*) ls=1200 ;; esac
     [ "${ph:-}" != "done" ] && [ $(( $(date +%s) - mt )) -lt $(( ls * 2 )) ] && continue
   fi
-  mkdir "$sd/.cleanup" 2>/dev/null || continue                # another cleanup has it
+  if ! mkdir "$sd/.cleanup" 2>/dev/null; then
+    [ $(( $(date +%s) - $(mtime "$sd/.cleanup") )) -ge "$LOCK_STALE" ] || continue   # another cleanup has it
+    # A killed run's lock: move it aside and retake it. Two runs reaching this within
+    # moments of each other can both proceed; both still make every check before removing.
+    mv "$sd/.cleanup" "$sd/.cleanup.stale.$$" 2>/dev/null && rm -rf "$sd/.cleanup.stale.$$" \
+      && mkdir "$sd/.cleanup" 2>/dev/null || continue
+  fi
+  LOCK="$sd/.cleanup"
 
   # The forge preflight resolved for this round (config or QA_FORGE included),
   # not a re-detection from the URL, which misses a self-hosted host.
   QA_FORGE=$(jq -r '.forge // ""' "$pf")
   url=$(git -C "$checkout" remote get-url "$remote" 2>/dev/null) && forge_init "$url" "$LIB" \
-    || { keep "cannot resolve the forge from $checkout"; rmdir "$sd/.cleanup"; continue; }
+    || { keep "cannot resolve the forge from $checkout"; continue; }
   [ "$FORGE" = github ] && export GH_REPO="$project"
   if ! ov=$(forge_view_mr "$checkout" "$mr"); then
-    keep "could not read the MR's state from $FORGE"; rmdir "$sd/.cleanup"; continue
+    keep "could not read the MR's state from $FORGE"; continue
   fi
-  case "$(jq -r '.state // ""' <<<"$ov")" in merged|closed) ;; *) rmdir "$sd/.cleanup"; continue ;; esac
+  case "$(jq -r '.state // ""' <<<"$ov")" in merged|closed) ;; *) unlock; continue ;; esac
 
   wt="$sd/wt"
   if [ -e "$wt/.git" ]; then
+    # A symlinked wt would point `worktree remove --force` at someone else's tree.
+    if [ -L "$wt" ] || [ "$(cd "$wt" && pwd -P)" != "$sd/wt" ]; then
+      keep "the tree path resolves outside the scratch dir"; continue
+    fi
     if ! d=$(git -C "$wt" status --porcelain 2>/dev/null) || [ -n "$d" ]; then
-      keep "the tree has uncommitted or untracked files"; rmdir "$sd/.cleanup"; continue
+      keep "the tree has uncommitted or untracked files"; continue
     fi
     oh=$(jq -r '.head_sha // ""' <<<"$ov")
     if ! { [ -n "$oh" ] && [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" = "$oh" ]; } \
        && ! { u=$(git -C "$wt" rev-list HEAD --not --remotes 2>/dev/null) && [ -z "$u" ]; }; then
-      keep "the tree holds commits on no remote; push or drop them"; rmdir "$sd/.cleanup"; continue
+      keep "the tree holds commits on no remote; push or drop them"; continue
     fi
-    wtp=$(cd "$wt" && pwd -P)
+    wtp="$sd/wt"
     if ! rmo=$(git -C "$checkout" worktree remove --force "$wtp" 2>&1); then
-      keep "git worktree remove failed: $rmo"; rmdir "$sd/.cleanup"; continue
+      keep "git worktree remove failed: $rmo"; continue
     fi
     if [ ${#CMM_CLI[@]} -gt 0 ]; then
       p="${wtp#/}"; p="${p//\//-}"
@@ -121,7 +142,7 @@ for sd in ${DIRS[@]+"${DIRS[@]}"}; do
         echo "qa-cleanup: CMM project $p may remain (delete_project said ${st:-nothing})" >&2 ;; esac
     fi
   fi
-  rm -rf -- "$sd"
+  rm -rf -- "$sd"; LOCK=""
   REMOVED=$(jq -c --argjson m "$mr" --arg p "$project" --arg s "$sd" '. + [{mr: $m, project: $p, scratch: $s}]' <<<"$REMOVED")
 done
 jq -nc --argjson r "$REMOVED" --argjson k "$KEPT" '{removed: $r, kept: $k}'
