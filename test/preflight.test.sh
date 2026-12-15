@@ -54,7 +54,9 @@ if [ -n "${QA_TEST_ONLY:-}" ] && [ -z "${QA_TEST_SELF_DIR:-}" ]; then
        function flush(k) { if (k) printf "%s", buf; buf = "" }
        /^printf .*%s passed, %s failed/ { flush(keep); foot = 1 }
        foot { print; next }
-       /^echo "\[/ { if (!sep) flush(keep); insec = 1; keep = (tolower($0) ~ re); n += keep; flush(keep); sep = 0 }
+       /^echo "\[/ { if (!sep) flush(keep); insec = 1
+                     t = $0; sub(/^echo "\[/, "", t); sub(/\]"$/, "", t)   # the title alone, so ^ and $ anchor to it
+                     keep = (tolower(t) ~ re); n += keep; flush(keep); sep = 0 }
        !insec { print; next }
        /^# ----------/ { flush(keep); sep = 1 }
        { buf = buf $0 "\n" }
@@ -283,7 +285,10 @@ SH
 # it at the DEVELOPER'S real plugin cache. That is both a hermeticity leak and a
 # performance cliff — a maxdepth-7 find over a populated cache, twice per run, on
 # every fixture, took the suite from seconds to minutes.
-run_preflight() { local root="$1"; shift; ( cd "$root/repo" && env -u CLAUDE_PLUGIN_ROOT -u CLAUDE_PROJECT_DIR HOME="$root/home" CLAUDE_CONFIG_DIR="$root/home/.config/claude-code" PATH="$root/bin:$PATH" bash "$root/plugin/lib/preflight.sh" "$@" 2>/dev/null ); }
+run_preflight() { local root="$1" rc; shift; ( cd "$root/repo" && env -u CLAUDE_PLUGIN_ROOT -u CLAUDE_PROJECT_DIR HOME="$root/home" CLAUDE_CONFIG_DIR="$root/home/.config/claude-code" PATH="$root/bin:$PATH" bash "$root/plugin/lib/preflight.sh" "$@" 2>/dev/null ); rc=$?; pf_ran "$rc"; return "$rc"; }
+# [hermetic] needs to know whether any preflight that should have left a scratch dir
+# under $SUITE_TMP actually ran: an exit 0 under the default scratch root always does.
+pf_ran() { [ "$1" -eq 0 ] && [ "${QA_CYCLE_SCRATCH_ROOT:-}" = "$SUITE_TMP" ] && : > "$SUITE_TMP/.preflight-ran"; return 0; }
 
 # Shared by more than one section, so they live here: a section must not depend on
 # definitions made inside another (QA_TEST_ONLY runs sections on their own).
@@ -623,7 +628,7 @@ rm -rf "$r"
 # Tooling discovery. `env -u` is required, not decorative: an inherited
 # CLAUDE_CONFIG_DIR would point the probe at the developer's real config and make
 # the legacy-root case pass for the wrong reason.
-run_preflight_nocfg() { local root="$1"; shift; ( cd "$root/repo" && env -u CLAUDE_CONFIG_DIR -u CLAUDE_PLUGIN_ROOT -u CLAUDE_PROJECT_DIR HOME="$root/home" PATH="$root/bin:$PATH" bash "$root/plugin/lib/preflight.sh" "$@" 2>/dev/null ); }
+run_preflight_nocfg() { local root="$1" rc; shift; ( cd "$root/repo" && env -u CLAUDE_CONFIG_DIR -u CLAUDE_PLUGIN_ROOT -u CLAUDE_PROJECT_DIR HOME="$root/home" PATH="$root/bin:$PATH" bash "$root/plugin/lib/preflight.sh" "$@" 2>/dev/null ); rc=$?; pf_ran "$rc"; return "$rc"; }
 mkplugincache() { # $1 = config root, $2 = plugin name; versioned nesting on purpose
   local d="$1/plugins/cache/mkt/$2/1.2.3/.claude-plugin"
   mkdir -p "$d"; printf '{"name": "%s", "version": "1.2.3"}\n' "$2" > "$d/plugin.json"
@@ -3217,10 +3222,25 @@ echo "[hermetic — the suite writes nothing into the shared /tmp namespace]"
 # below goes to 0 and this fails.
 n_here=$(ls -d "$SUITE_TMP"/qa-cycle-* 2>/dev/null | grep -c . || true)
 if [ "${n_here:-0}" -gt 0 ]; then ok "scratch dirs land under the suite's own tmp root ($n_here)"
-# This checks what the REST of the run wrote: a QA_TEST_ONLY run whose sections ran no
-# preflight has nothing to check, which is neither a pass nor a fail.
-elif [ -n "${QA_TEST_SELF_DIR:-}" ]; then echo "  skip hermetic: no selected section ran preflight"
+# This checks what the REST of the run wrote: a QA_TEST_ONLY run in which no
+# run_preflight exited 0 under $SUITE_TMP has nothing to check, which is neither a pass
+# nor a fail. Once one did, a missing scratch dir is the regression, filtered or not.
+elif [ -n "${QA_TEST_SELF_DIR:-}" ] && [ ! -e "$SUITE_TMP/.preflight-ran" ]; then
+  echo "  skip hermetic: no selected section ran preflight to exit 0 under the suite's tmp root"
 else bad "scratch dirs land under the suite's own tmp root" "found none under $SUITE_TMP — is QA_CYCLE_SCRATCH_ROOT still honoured?"; fi
+
+# ---------------------------------------------------------------------------
+echo "[QA_TEST_ONLY — selects by title, and a pattern that selects nothing runs nothing]"
+# The filter is how red-first loops run; a pattern that matched nothing and passed
+# would report a mutant as killed by a suite that never ran.
+_self="$SKILL_SRC/preflight.test.sh"
+eq "no-match pattern -> exit 2" \
+   "$(env -u QA_TEST_SELF_DIR QA_TEST_ONLY='zzz-no-such-section' bash "$_self" >/dev/null 2>&1; echo $?)" "2"
+# Anchored to the title, not to the `echo "[` source line around it. (Not this
+# section's own title: selecting it would run this check again, without end.)
+_sel=$(env -u QA_TEST_SELF_DIR QA_TEST_ONLY='^hermetic' bash "$_self" 2>&1 >/dev/null | grep '^only: ')
+eq "an anchored pattern selects its one section" "$_sel" \
+   "only: hermetic — the suite writes nothing into the shared /tmp namespace"
 
 echo "[scratch-root that cannot be created -> exit 5, not a silent 0]"
 # Locks the mkdir guard: an unwritable/uncreatable QA_CYCLE_SCRATCH_ROOT must be one
@@ -4560,6 +4580,8 @@ eq "  ...so the gate is not helper-failed" \
    "$(jq -r '.sast.gate_state' <<<"$out")" "clean"
 rm -rf "$r"
 
+# ---------------------------------------------------------------------------
+echo "[Step 3E wiring — the spine calls gate-approve.sh; usage errors exit 2]"
 # --- the spine must REACH the gate, and must not restate its conditions -------
 # A gate nothing calls is prose, which is the failure mode that produced
 # lens-landed.sh sitting unused for a day. And a spine that still lists the
@@ -4604,6 +4626,7 @@ eq "scratch dir without preflight.json -> exit 2" \
 # file — so the prose was preserved into the mr field by every one of them for the
 # rest of the round, and statusline-fragment.sh rendered `QA !phase=lenses round=1
 # lenses=0/5  r` at the operator.
+echo "[set-phase.sh — the status line, its one writer, and the agents' model pins]"
 SETPHASE_SRC="$REPO_SRC/lib/set-phase.sh"
 
 mkstatus() {   # a scratch dir with a brief, and whatever status line $1 says
