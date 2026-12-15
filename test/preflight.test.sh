@@ -822,7 +822,7 @@ mkdir "$sroot9/qa-cycle-0000-99"
 out=$(GLAB_STUB_VIEW_FAIL="82" cl "$sd82" "$sroot9/qa-cycle-0000-99")
 eq "unreadable MR state -> kept, with the reason" "$(jq -r '[.kept[] | select(.mr == 82 and (.reason | contains("could not read")))] | length' <<<"$out")" "1"
 eq "  its dir stays, lock released"         "$( [ -d "$sd82" ] && [ ! -e "$sd82/.cleanup" ] && echo ok)" "ok"
-eq "no preflight.json -> kept, with the reason" "$(jq -r '[.kept[] | select(.reason == "no readable preflight.json")] | length' <<<"$out")" "1"
+eq "no preflight.json, recent -> kept, with the reason" "$(jq -r '[.kept[] | select(.mr == 99 and .reason == "no readable preflight.json; changed within the last 7 days")] | length' <<<"$out")" "1"
 # The lock: a held one is skipped, a killed run's (stale) one is taken, and a
 # signal mid-run releases it.
 mkdir "$sd82/.cleanup"
@@ -845,7 +845,28 @@ out=$(GLAB_STUB_MERGED="84" cl "$sd84")
 eq "wt symlinked elsewhere -> kept, with the reason" "$(jq -r '[.kept[] | select(.mr == 84 and (.reason | contains("outside")))] | length' <<<"$out")" "1"
 eq "  the target is untouched"               "$( [ -d "$elsewhere/.git" ] && echo kept)" "kept"
 rm -rf "$elsewhere"
-unset -f cl; rm -rf "$sroot9" "$r"
+# A dir whose MR cannot be looked up (no preflight.json, or its checkout is gone)
+# goes once nothing in it has changed for a week -- unless it holds a tree.
+old() { find "$1" -exec touch -h -t 202001010000 {} +; }
+mkdir "$sroot9/qa-cycle-0000-98"; echo x > "$sroot9/qa-cycle-0000-98/observations.md"; old "$sroot9/qa-cycle-0000-98"
+mkdir -p "$sroot9/qa-cycle-0000-97/wt"; touch "$sroot9/qa-cycle-0000-97/wt/.git"; old "$sroot9/qa-cycle-0000-97"
+r2=$(mkfixture "feature/x" "main")
+sd85=$(QA_CYCLE_SCRATCH_ROOT="$sroot9" run_preflight "$r2" 85 mono | jq -r '.qa_scratch'); bash "$REPO_SRC/lib/set-phase.sh" "$sd85" done
+mv "$r2/repo" "$r2/repo.gone"
+out=$(cl "$sd85")
+eq "checkout gone, recent -> kept, naming the path" "$(jq -r '[.kept[] | select(.mr == 85 and (.reason | test("^checkout /.+ is gone; changed within")))] | length' <<<"$out")" "1"
+old "$sd85"
+out=$(cl --sweep --checkout "$r/repo")
+eq "--checkout leaves an unmatched orphan, silently" "$( [ -d "$sroot9/qa-cycle-0000-98" ] && jq -c '[.kept[], .removed[] | select(.mr == 98)]' <<<"$out")" "[]"
+# A dangling wt symlink still counts as a tree: the dir is kept.
+mkdir "$sroot9/qa-cycle-0000-96"; ln -s /nonexistent/qa-wt "$sroot9/qa-cycle-0000-96/wt"; old "$sroot9/qa-cycle-0000-96"
+out=$(cl --sweep)
+eq "quiet orphans -> removed, reported"      "$(jq -c '[.removed[].mr] | sort' <<<"$out")" "[85,98]"
+eq "  no preflight.json: dir gone"           "$( [ -e "$sroot9/qa-cycle-0000-98" ] && echo present || echo gone)" "gone"
+eq "  checkout gone: dir gone"               "$( [ -e "$sd85" ] && echo present || echo gone)" "gone"
+eq "quiet orphan holding wt/ -> kept"        "$( [ -d "$sroot9/qa-cycle-0000-97/wt" ] && jq -r '[.kept[] | select(.mr == 97 and (.reason | contains("holds a tree")))] | length' <<<"$out")" "1"
+eq "quiet orphan with a dangling wt link -> kept" "$( [ -L "$sroot9/qa-cycle-0000-96/wt" ] && jq -r '[.kept[] | select(.mr == 96 and (.reason | contains("holds a tree")))] | length' <<<"$out")" "1"
+unset -f cl old; rm -rf "$sroot9" "$r" "$r2"
 
 # GitHub: the PR's headRefOid is what exempts a squash-merged tree's local commit.
 rg=$(mkfixture "feature/x" "main" '.targets.mono.worktree = true'); sroot10=$(mktemp -d)
