@@ -40,7 +40,33 @@
 
 set -uo pipefail
 
-SKILL_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# QA_TEST_ONLY=<regex>: run only the sections whose `[title]` matches it (an ERE,
+# case-insensitive), plus the shared setup above the first section and the summary.
+# Use it for a quick local loop such as a mutation run; a claim that the suite passes
+# still means the full run, and CI always runs everything. A pattern that selects no
+# section exits 2, because a run of nothing must not report as a pass.
+if [ -n "${QA_TEST_ONLY:-}" ] && [ -z "${QA_TEST_SELF_DIR:-}" ]; then
+  _self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  _only=$(mktemp -d)
+  # A section runs from the `# -----` line above its title to the next one, so the
+  # comment and helpers set up just before an `echo "[title]"` belong to it.
+  awk 'BEGIN { re = tolower(ENVIRON["QA_TEST_ONLY"]) }
+       function flush(k) { if (k) printf "%s", buf; buf = "" }
+       /^printf .*%s passed, %s failed/ { flush(keep); foot = 1 }
+       foot { print; next }
+       /^echo "\[/ { if (!sep) flush(keep); insec = 1; keep = (tolower($0) ~ re); n += keep; flush(keep); sep = 0 }
+       !insec { print; next }
+       /^# ----------/ { flush(keep); sep = 1 }
+       { buf = buf $0 "\n" }
+       END { exit n ? 0 : 3 }' "${BASH_SOURCE[0]}" > "$_only/preflight.test.sh" || {
+    echo "QA_TEST_ONLY='$QA_TEST_ONLY' selects no section (or is not a valid regex)" >&2
+    rm -rf "$_only"; exit 2; }
+  sed -n 's/^echo "\[\(.*\)\]"$/only: \1/p' "$_only/preflight.test.sh" >&2
+  QA_TEST_SELF_DIR="$_self_dir" bash "$_only/preflight.test.sh"; _rc=$?
+  rm -rf "$_only"; exit "$_rc"
+fi
+
+SKILL_SRC="${QA_TEST_SELF_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 REPO_SRC="$(cd "$SKILL_SRC/.." && pwd)"
 PREFLIGHT_SRC="$REPO_SRC/lib/preflight.sh"
 RUNPANEL_SRC="$REPO_SRC/lib/run-panel.sh"
@@ -258,6 +284,40 @@ SH
 # performance cliff — a maxdepth-7 find over a populated cache, twice per run, on
 # every fixture, took the suite from seconds to minutes.
 run_preflight() { local root="$1"; shift; ( cd "$root/repo" && env -u CLAUDE_PLUGIN_ROOT -u CLAUDE_PROJECT_DIR HOME="$root/home" CLAUDE_CONFIG_DIR="$root/home/.config/claude-code" PATH="$root/bin:$PATH" bash "$root/plugin/lib/preflight.sh" "$@" 2>/dev/null ); }
+
+# Shared by more than one section, so they live here: a section must not depend on
+# definitions made inside another (QA_TEST_ONLY runs sections on their own).
+CATALOG_JSON="$REPO_SRC/config/lens-catalog.json"
+GATE_SRC="$REPO_SRC/lib/gate-approve.sh"
+MANAGER_MD="$REPO_SRC/agents/qa-manager.md"   # NOT $MGR — that is set-phase.sh
+SEQ="$REPO_SRC/skills/qa-cycle/references/sequential-and-multimodel.md"
+lenses_of() { jq -r '.lenses | join(",")' ; }   # stdin: preflight.json
+
+# The stub mimics the real CLI on the two points the parser depends on: the payload
+# is in `.structuredContent`, and the exit code is 0 EVEN WHEN THE PIPELINE FAILED --
+# so a parser reading the exit code would report every failure as fresh.
+mkcmmstub() {  # $1 = fixture root; FAKE_CMM=indexed|error|wrong at run time
+  cat > "$1/bin/fakecmm" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in *delete_project*)
+  printf '%s\n' "${@: -1}" >> "$FAKE_CMM_LOG.del"
+  jq -c '{structuredContent: {project: .project, status: "deleted"}}' <<<"${@: -1}"; exit 0 ;;
+esac
+printf '%s\n' "$*" > "$FAKE_CMM_LOG"
+repo=$(printf '%s' "${@: -1}" | jq -r '.repo_path')
+proj="${repo#/}"; proj="${proj//\//-}"
+case "${FAKE_CMM:-indexed}" in
+  indexed) jq -nc --arg p "$proj" '{structuredContent: {project: $p, status: "indexed"}}' ;;
+  error)   jq -nc --arg p "$proj" '{structuredContent: {project: $p, status: "error"}}' ;;
+  wrong)   jq -nc '{structuredContent: {project: "some-other-project", status: "indexed"}}' ;;
+esac
+exit 0
+STUB
+  chmod +x "$1/bin/fakecmm"
+  jq -n --arg c "$1/bin/fakecmm" \
+    '{mcpServers: {"codebase-memory-mcp": {command: $c}, "context-mode": {command: "x"}}}' \
+    > "$1/repo/.mcp.json"
+}
 
 commit_lines() { local i=0; : > "$1/$3"; while [ "$i" -lt "$2" ]; do echo "line $i" >> "$1/$3"; i=$((i+1)); done
   git -C "$1" add -A >/dev/null; git -C "$1" commit -qm "add $2 lines"; }
@@ -527,31 +587,6 @@ rm -rf "$r"
 
 # CMM index freshness. Preflight refreshes the graph at the synced HEAD before the
 # panel, so lenses can trust get_code_snippet instead of `git show HEAD: | awk`.
-# The stub mimics the real CLI on the two points the parser depends on: the payload
-# is in `.structuredContent`, and the exit code is 0 EVEN WHEN THE PIPELINE FAILED --
-# so a parser reading the exit code would report every failure as fresh.
-mkcmmstub() {  # $1 = fixture root; FAKE_CMM=indexed|error|wrong at run time
-  cat > "$1/bin/fakecmm" <<'STUB'
-#!/usr/bin/env bash
-case "$*" in *delete_project*)
-  printf '%s\n' "${@: -1}" >> "$FAKE_CMM_LOG.del"
-  jq -c '{structuredContent: {project: .project, status: "deleted"}}' <<<"${@: -1}"; exit 0 ;;
-esac
-printf '%s\n' "$*" > "$FAKE_CMM_LOG"
-repo=$(printf '%s' "${@: -1}" | jq -r '.repo_path')
-proj="${repo#/}"; proj="${proj//\//-}"
-case "${FAKE_CMM:-indexed}" in
-  indexed) jq -nc --arg p "$proj" '{structuredContent: {project: $p, status: "indexed"}}' ;;
-  error)   jq -nc --arg p "$proj" '{structuredContent: {project: $p, status: "error"}}' ;;
-  wrong)   jq -nc '{structuredContent: {project: "some-other-project", status: "indexed"}}' ;;
-esac
-exit 0
-STUB
-  chmod +x "$1/bin/fakecmm"
-  jq -n --arg c "$1/bin/fakecmm" \
-    '{mcpServers: {"codebase-memory-mcp": {command: $c}, "context-mode": {command: "x"}}}' \
-    > "$1/repo/.mcp.json"
-}
 r=$(mkfixture "feature/x" "main"); mkcmmstub "$r"
 out=$(FAKE_CMM=indexed FAKE_CMM_LOG="$r/cmm.log" run_preflight "$r" 73 mono); note_scratch "$out"
 tm=$(jq -r '.tooling.mandate_path' <<<"$out")
@@ -2623,7 +2658,6 @@ echo "[lens selection — deterministic lenses[] array]"
 # The core three always run; conditional lenses come from lens_tags + the live
 # schema signal; cap 6, priority schema>api>ui>perf. Drive the REAL selector and
 # assert the emitted .lenses.
-lenses_of() { jq -r '.lenses | join(",")' ; }   # stdin: preflight.json
 # monorepo-shaped target (no tags, no DDL) -> exactly the core three. This is the
 # !73 fix: no dead schema lens, test-quality included.
 r=$(mkfixture "feature/x" "main"); out=$(run_preflight "$r" 73 mono)
@@ -2950,7 +2984,6 @@ echo "[lens enum <-> qa-manager catalog agreement]"
 # The catalog moved out of agents/qa-manager.md prose into config/lens-catalog.json
 # when lib/run-panel.sh took over composing lens prompts. The producer/consumer
 # check is the same one; only the consumer's address changed.
-CATALOG_JSON="$REPO_SRC/config/lens-catalog.json"
 if [ -f "$CATALOG_JSON" ]; then
   enum=$(grep -oE '\^\(contract-security\|[a-z|-]+\)\$' "$PREFLIGHT_SRC" | head -1 \
     | sed -E 's/^\^\((.*)\)\$$/\1/' | tr '|' '\n' | sort -u)
@@ -3068,7 +3101,6 @@ echo "[status-line format agrees across BOTH review paths]"
 # laundered by all of them. `only ONE script may write this line` at the end of
 # this suite is the guard against that coming back.
 MGR="$REPO_SRC/lib/set-phase.sh"
-SEQ="$REPO_SRC/skills/qa-cycle/references/sequential-and-multimodel.md"
 # Count the SEPARATORS, not the %s: preflight stamps its own phase as a literal
 # (`|preflight|0|`), so a format string is not all %s.
 fields() { local fmt; fmt=$(grep -ohE "printf '[^']*\|[^']*\\\\n'" "$1" | grep '|%s' | head -1)
@@ -3113,7 +3145,6 @@ eq "  sequential path does not credit round-return.sh with done" \
 # Agent fan-out it replaced. Both halves matter: a doc that still tells the manager
 # to spawn qa-reviewer subagents gives it two contradictory ways to run the panel,
 # and prose the model can cite is prose the model will follow.
-MANAGER_MD="$REPO_SRC/agents/qa-manager.md"   # NOT $MGR — that is set-phase.sh
 eq "qa-manager.md runs the panel via run-panel.sh" \
    "$( [ "$(grep -c 'run-panel\.sh' "$MANAGER_MD")" -ge 1 ] && echo yes || echo no )" "yes"
 eq "  ...and no longer spawns qa-reviewer Agents" \
@@ -3186,6 +3217,9 @@ echo "[hermetic — the suite writes nothing into the shared /tmp namespace]"
 # below goes to 0 and this fails.
 n_here=$(ls -d "$SUITE_TMP"/qa-cycle-* 2>/dev/null | grep -c . || true)
 if [ "${n_here:-0}" -gt 0 ]; then ok "scratch dirs land under the suite's own tmp root ($n_here)"
+# This checks what the REST of the run wrote: a QA_TEST_ONLY run whose sections ran no
+# preflight has nothing to check, which is neither a pass nor a fail.
+elif [ -n "${QA_TEST_SELF_DIR:-}" ]; then echo "  skip hermetic: no selected section ran preflight"
 else bad "scratch dirs land under the suite's own tmp root" "found none under $SUITE_TMP — is QA_CYCLE_SCRATCH_ROOT still honoured?"; fi
 
 echo "[scratch-root that cannot be created -> exit 5, not a silent 0]"
@@ -4069,7 +4103,6 @@ done
 # ===========================================================================
 echo "[gate-approve.sh — approval preconditions, failing closed]"
 
-GATE_SRC="$REPO_SRC/lib/gate-approve.sh"
 
 mkgate() {  # $1 = jq filter over the base preflight.json -> echoes root dir
   local root; root=$(mktemp -d)

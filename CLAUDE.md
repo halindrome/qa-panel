@@ -10,7 +10,7 @@ already made (with reasons) so they are not relitigated.
 ## Run everything before you claim anything
 
 ```bash
-bash test/preflight.test.sh          # 1113 passed / 0 failed  (~4 min: 57 sections, real git fixtures)
+bash test/preflight.test.sh          # 1113 passed / 0 failed  (~4 min: 59 sections, real git fixtures)
 bash test/init.test.sh               #  39 passed / 0 failed
 bash test/no-private-identifiers.sh  # must print ok
 claude plugin validate .
@@ -19,6 +19,12 @@ claude --plugin-dir . plugin details qa-panel   # inventory + token cost
 ```
 
 `--plugin-dir` loads the plugin for one session only, so you can test without installing.
+
+For a fast loop, such as a red-first or mutation run, `QA_TEST_ONLY=<regex> bash
+test/preflight.test.sh` runs only the sections whose `[title]` matches, plus the shared
+setup (e.g. `QA_TEST_ONLY=worktree` for the cleanup tests). It prints the sections it
+selected, and exits 2 if it selected none. A filtered pass is not "the suite passes": run
+the whole suite before claiming that, because CI does.
 
 **The plugin is ALSO installed at user scope, and it runs from this working tree.** The
 `halindrome` marketplace is a `directory` source whose `installLocation` is this repo, so
