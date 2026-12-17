@@ -99,7 +99,9 @@ are **tags, not lens names**; each enables the lens beside it:
 | `ui` | `ui-styling` | design tokens and shared components, framework render rules, accessibility basics |
 | `perf` | `performance` | no material regression on hot paths or scaling dimensions |
 
-`worktree: true` (per target, default off) runs each MR's rounds in a detached worktree
+`worktree: true` (per target, default off; qa-panel 0.6.0 or later, which also ships
+`lib/qa-cleanup.sh` — an older copy ignores the key and checks the branch out in place)
+runs each MR's rounds in a detached worktree
 of the target's checkout, at `<qa_scratch>/wt`, instead of checking the MR branch out in
 the checkout itself. The checkout is never moved, and since the concurrent-round guard
 keys on the tree's path, rounds for several MRs on one target can run at once. Later
