@@ -84,6 +84,43 @@ test('the "Needs your answer" group is drawn first wherever the file puts it', a
   await ui.unmount()
 })
 
+/** The qa-remaining section of a composed prompt, over a repo at /repo on `main` (or no repo). */
+async function composed(...[$, on, repo]: [...Parameters<TestBody>, { git: boolean; list: boolean }]) {
+  on('process.run', (_, e) => {
+    const args = e.argv.slice(1).join(' ')
+    const stdout = args.startsWith('rev-parse --show') ? '/repo\n' : args.startsWith('rev-parse') ? 'main\n' : ''
+    const exitCode = !repo.git || args.startsWith('config') ? 128 : 0
+    return { value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('fs.exists', (_, e) => ({ value: repo.list && e.path === '/repo/.claude/remaining/main.json' }))
+  on('fs.read', () => {
+    throw new Error('missing')
+  })
+  // The engine's own prompt, beneath the plugin's hook: no sections.
+  on('prompt.compose', () => ({ sections: [] }))
+  const input = { model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] }
+  return (await $.prompt.compose(input)).sections.find(s => s.id === 'qa-remaining:list')?.text
+}
+
+test('the prompt names the list and the "Needs your answer" rule before the list exists', async ($, on) => {
+  const text = await composed($, on, { git: true, list: false })
+  expect(text).toContain('No remaining-tickets list exists yet')
+  expect(text).toContain('/repo/.claude/remaining/main.json')
+  expect(text).toContain('"groups"')
+  expect(text).toContain('first group named "Needs your answer"')
+})
+
+test('the prompt keeps the "Needs your answer" rule once the list exists', async ($, on) => {
+  const text = await composed($, on, { git: true, list: true })
+  expect(text).toContain('are kept in `/repo/.claude/remaining/main.json`')
+  expect(text).toContain('keep their order when you edit')
+  expect(text).toContain('first group named "Needs your answer"')
+})
+
+test('outside a git repository the prompt gets no list section', async ($, on) => {
+  expect(await composed($, on, { git: false, list: false })).toBeUndefined()
+})
+
 test('a list of the wrong shape is named, not thrown', async ($, on) => {
   const file = { text: 'null' }
   const ui = await pane($, on, file)
