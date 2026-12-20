@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { fileName, move, pickTarget, TODO } from './register'
+import { fileName, move, ordered, pickTarget, TODO } from './register'
 import type { Data } from './register'
 
 const DATA: Data = {
@@ -72,6 +72,15 @@ test('pick then place writes the new order', async ($, on) => {
   await ui.press({ key: 'Fix/P-3' })
   await ui.press({ key: 'end/Ready' })
   expect(keys(JSON.parse(file.text) as Data, 1)).toEqual(['P-9', 'P-3'])
+  await ui.unmount()
+})
+
+test('the "Needs your answer" group is drawn first wherever the file puts it', async ($, on) => {
+  const groups = [...DATA.groups!, { name: 'needs your answer', items: [{ key: 'Q-1', why: 'Ship it?' }] }]
+  expect(ordered(groups).map(g => g.name)).toEqual(['needs your answer', 'Fix', 'Ready'])
+  const ui = await pane($, on, { text: JSON.stringify({ ...DATA, groups }) })
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn.indexOf('Ship it?') >= 0 && drawn.indexOf('Ship it?') < drawn.indexOf('P-1')).toBe(true)
   await ui.unmount()
 })
 

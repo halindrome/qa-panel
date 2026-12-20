@@ -38,8 +38,9 @@ One JSON file per merge target, inside the repo:
 In a monorepo with submodules the root is the superproject, so every submodule shares one
 list. Commit the folder if the team should share the list, or gitignore it to keep the list private.
 
-Ask Claude to start it ("start a remaining list for this epic from JIRA"). Once the file exists,
-the plugin tells Claude where it is and what shape it has in every session, so Claude keeps it current.
+Ask Claude to start it ("start a remaining list for this epic from JIRA"). In every session the
+plugin tells Claude where the list goes and what shape it has, before the file exists and after,
+so Claude starts it right and keeps it current.
 
 ## How the merge target is picked
 
@@ -74,8 +75,9 @@ The first rule that applies wins:
 Every field is optional except `groups`. A ticket links to `ticketUrl` + `key`, or to its own `href`, so any
 tracker works (Jira, GitHub issues, Linear). Order in an array is priority.
 
-When Claude is blocked on you (a decision, an OK to proceed), it puts the question first, in a
-group named `Needs your answer`, and removes it once you answer. Check that group first.
+When Claude is blocked on you (a decision, an OK to proceed), it puts the question in a group
+named `Needs your answer` and removes it once you answer. The pane always draws that group first,
+wherever it sits in the file. Claude knows this rule from the first session, before the list exists.
 
 ## Reordering
 

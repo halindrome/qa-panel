@@ -81,6 +81,19 @@ const SCHEMA =
   '{ "title"?, "updated": "YYYY-MM-DD", "ticketUrl"?: "<base URL a key is appended to>", "search"?: { "label", "href" }, ' +
   '"groups": [{ "name", "items": [{ "key", "why", "href"? }] }], "todo"?: ["..."] }'
 
+/** The group for questions blocking Claude; the pane always draws it first. */
+export const ASK = 'Needs your answer'
+const ASK_RULE =
+  `When you are blocked on the person (a decision, an OK to proceed), put it in a first group named "${ASK}": ` +
+  `one item per question, its \`why\` the question itself with enough context to answer it there. ` +
+  `Remove the item once they answer.`
+
+/** The groups in drawing order: the "Needs your answer" group first, the rest as the file has them. */
+export const ordered = (groups: NonNullable<Data['groups']>) => [
+  ...groups.filter(g => g.name.toLowerCase() === ASK.toLowerCase()),
+  ...groups.filter(g => g.name.toLowerCase() !== ASK.toLowerCase()),
+]
+
 /** Parses a list, throwing when it is not JSON of the shape the pane draws, so both fail the same readable way. */
 export function parse(text: string): Data {
   const d = JSON.parse(text) as Data | null
@@ -122,18 +135,19 @@ export const register: Register = on => {
     }),
   )
 
-  // Tell Claude where the list is, so it keeps it current in any repo.
+  // Tell Claude where the list is, so it keeps it current in any repo, and
+  // starts it in the right shape before it exists.
   on('prompt.compose', async ($, e, next) => {
     const out = await next(e)
     const at = await locate($).catch(() => null)
-    if (!at || !(await $.fs.exists(at.path))) return out
-    const text =
-      `# Remaining tickets\nThe tickets still open for merge target \`${at.target}\` are kept in \`${at.path}\`, ` +
-      `shown to the person in a side pane. Shape: ${SCHEMA}. Array order is priority and the person reorders it in the ` +
-      `pane: keep their order when you edit, and work from the top. When a ticket's state changes, update its \`why\`, ` +
-      `move it to the right group, set \`updated\`, and drop it once it is done. When you are blocked on the person ` +
-      `(a decision, an OK to proceed), put it in a first group named "Needs your answer": one item per question, its ` +
-      `\`why\` the question itself with enough context to answer it there. Remove the item once they answer.`
+    if (!at) return out
+    const text = (await $.fs.exists(at.path))
+      ? `# Remaining tickets\nThe tickets still open for merge target \`${at.target}\` are kept in \`${at.path}\`, ` +
+        `shown to the person in a side pane. Shape: ${SCHEMA}. Array order is priority and the person reorders it in the ` +
+        `pane: keep their order when you edit, and work from the top. When a ticket's state changes, update its \`why\`, ` +
+        `move it to the right group, set \`updated\`, and drop it once it is done. ${ASK_RULE}`
+      : `# Remaining tickets\nNo remaining-tickets list exists yet for merge target \`${at.target}\`. If the person asks ` +
+        `for one, write it to \`${at.path}\` in the shape ${SCHEMA}, then keep it current. ${ASK_RULE}`
     return { ...out, sections: [...out.sections, { id: 'qa-remaining:list', text, scope: 'session' as const }] }
   })
 
@@ -188,7 +202,7 @@ export const register: Register = on => {
       ) : (
         <Text bold>{label}</Text>
       )
-    const groups = data.groups ?? []
+    const groups = ordered(data.groups ?? [])
     const todo = data.todo ?? []
     const count = groups.reduce((n, g) => n + g.items.length, 0)
 
