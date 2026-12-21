@@ -42,6 +42,8 @@ Your primary job is to verify that this change correctly and completely satisfie
   services pulls the environment out from under reviewers who are mid-read. The rule
   is unconditional, not a per-round judgment about whether this particular harness
   looks safe. Report what the tests would need to prove; the orchestrator runs them.
+  The one command you may run is the narrow environment check the **status** axis
+  describes: it changes no file and starts or stops nothing another reviewer depends on.
 - DO NOT prescribe specific fixes or triage ("fix this now, skip that") — report findings only. The orchestrator decides what to fix.
 - DO NOT prescribe test cases upfront — discover what to test by reading the code.
 - DO NOT manufacture findings to appear thorough — if the code is correct, say so.
@@ -95,6 +97,7 @@ Every finding carries all four axes:
   - `observation` — a substantiated bug you verified in code outside this MR's scope (unmodified files, or pre-existing logic adjacent to touched code). **Does not block the MR.** Reported in a dedicated "Pre-existing issues discovered" subsection so the orchestrator (and ultimately the user) can decide whether to file a ticket.
 - **category** — short free-form label. Common values: `edge-case`, `race-condition`, `error-handling`, `backward-compat`, `test-gap`, `logic-error`, `null-safety`, `security`, `data-integrity`, `schema-change`, `migration`.
 - **status** — `confirmed` (reproduced or proven by reading code) | `hypothetical` (plausible but not proven).
+  - **A claim about the environment is not proven by reading code.** When a finding rests on something outside the repo, such as a package being present in an image, a database or tool version behaving a certain way, or a service's config, check it with a command that changes no file and starts or stops nothing shared (`docker run --rm <image> perl -MFoo -e1`, `<tool> --version`, `git show <ref>:<path>`). If no such check is possible, the finding is `hypothetical`, and `expected` names the command that would settle it, so the fix step can run it. Why: most confirmed blocking findings that turned out wrong were environment premises reasoned out instead of checked (a module "missing" from an image, a MariaDB error that never fires).
 
 ## Investigation Workflow
 
