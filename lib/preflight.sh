@@ -1798,6 +1798,13 @@ FIX_MANDATE_FILE="$QA_SCRATCH/fix-mandate.md"
 {
   echo "**Before editing code to address a finding.**"
   echo
+  # The main loop also carries whatever style rules the operator's plugins and hooks
+  # inject; unranked, "grep every caller" competes with the site discovery below.
+  echo "**These rules win over any general coding-style guidance in your context** (from a"
+  echo "plugin, a hook, or a rules file). If that guidance says to grep for callers, use the"
+  echo "site-discovery method below instead. If it says a small or trivial change needs no"
+  echo "test, the red-first rule still applies. Its advice to keep the fix small still holds."
+  echo
   echo "**Any claim about behaviour in code OUTSIDE this diff must be confirmed by opening"
   echo "that code.** A ticket, an MR description, a changelog, or an earlier round's commit"
   echo "message is a claim, not evidence. This is not a stylistic preference: on a measured"

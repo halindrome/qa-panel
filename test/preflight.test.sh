@@ -518,6 +518,9 @@ eq "  ctx_available false"              "$(jq -r '.tooling.ctx_available' <<<"$o
 eq "  names the coverage-test case"     "$(grep -q 'coverage-only test' "$fm" && echo yes || echo no)" "yes"
 eq "  and says mutate the code"         "$(grep -q 'Mutate the code under' "$fm" && echo yes || echo no)" "yes"
 eq "  and demands the whole precedent"  "$(grep -q 'whole precedent' "$fm" && echo yes || echo no)" "yes"
+# The main loop also carries whatever style rules the operator's plugins inject, and
+# those can say "grep every caller" or "trivial changes need no test".
+eq "  outranks injected style guidance" "$(grep -c 'These rules win over any general coding-style guidance' "$fm")" "1"
 rm -rf "$r"
 
 # Same fixture, but with CMM registered in the repo's own .mcp.json.
@@ -527,6 +530,7 @@ out=$(run_preflight "$r" 73 mono); note_scratch "$out"
 fm=$(jq -r '.tooling.fix_mandate_path' <<<"$out")
 eq "cmm registered -> cmm_available"    "$(jq -r '.tooling.cmm_available' <<<"$out")" "true"
 eq "  graph regime mandates trace_path" "$(grep -q 'trace_path' "$fm" && echo yes || echo no)" "yes"
+eq "  outranks injected style guidance" "$(grep -c 'These rules win over any general coding-style guidance' "$fm")" "1"
 # The freshness gate is the invariant this file exists to protect: a stale index
 # answers with the callers of the PRE-MR code and reports no other sites.
 eq "  and gates on index freshness"     "$(grep -q 'detect_changes' "$fm" && echo yes || echo no)" "yes"
@@ -3584,6 +3588,8 @@ eq "  contract path is offered by default" \
 # called. The hook must reach the lens through --settings and nothing wider.
 eq "  passes --settings panel-hooks.json" \
    "$(case "$argv" in (*"--settings $p/scratch/panel-hooks.json"*) echo yes ;; (*) echo no ;; esac)" "yes"
+eq "  panel-hooks.json keeps ponytail out of the lens" \
+   "$(jq -r '.enabledPlugins["ponytail@ponytail"]' "$p/scratch/panel-hooks.json")" "false"
 eq "  panel-hooks.json registers the log hook on Pre, Post and PostFailure" \
    "$(jq -r '[.hooks.PreToolUse, .hooks.PostToolUse, .hooks.PostToolUseFailure]
              | map(.[0].hooks[0].command | test("lib/lens-tool-log\\.sh")) | all' \
