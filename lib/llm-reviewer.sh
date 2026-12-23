@@ -105,6 +105,8 @@ Every finding uses exactly this block:
 - **Evidence:** <the code that shows it>
 - **Impact:** <what breaks, and when>
 
+Status: a claim that depends on anything outside the code you see (a package being installed, a database or tool version's behaviour, a service's config) is hypothetical, because you cannot check it.
+
 Relevance: contract = an acceptance criterion is not met; regression = the change breaks behaviour in code it touched or its callers; observation = a pre-existing bug in code the change did not touch. Severity: critical = data loss, security exposure or outage; major = a failed criterion or a defect a user will hit; minor = real but survivable.
 
 Unless the contract is 'SKIP', first give a table with one row per acceptance criterion: | Criterion | Status (satisfied / partially-satisfied / not-satisfied / not-applicable) | Evidence |.
