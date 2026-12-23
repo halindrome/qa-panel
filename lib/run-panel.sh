@@ -133,10 +133,15 @@ SCHEMA=$(jq -c 'del(.. | objects | ."$comment")' "$SCHEMA_FILE") \
 # is registered through --settings on each lens invocation and nowhere else: a
 # plugin-level hooks.json would fire in every session of every operator who installs
 # the plugin. Named panel-* because it is driver-owned, not one lens's findings.
+#
+# The same file switches the ponytail plugin off for the lens: a `claude -p` lens is a
+# full session, so it would otherwise load rules for WRITING code into a reviewer. Do NOT
+# use PONYTAIL_DEFAULT_MODE=off for this; it clears the operator's mode for the whole repo.
 HOOKS="$S/panel-hooks.json"
 jq -n --arg cmd "bash \"$PLUGIN/lib/lens-tool-log.sh\"" \
   '[{matcher: "*", hooks: [{type: "command", command: $cmd}]}] as $h
-   | {hooks: {PreToolUse: $h, PostToolUse: $h, PostToolUseFailure: $h}}' \
+   | {hooks: {PreToolUse: $h, PostToolUse: $h, PostToolUseFailure: $h},
+      enabledPlugins: {"ponytail@ponytail": false}}' \
   > "$HOOKS" || die_internal "could not write $HOOKS"
 
 # Field 9 of the status line is the project's own resolved stall tolerance. Reading

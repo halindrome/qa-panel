@@ -323,6 +323,19 @@ the sequential fallback, the fix-diff review).
 Widening it is a deliberate statement about which models may review — not a way to make
 a round start.
 
+### If you also run the ponytail plugin
+
+Ponytail injects rules for *writing* code into every session and subagent. The fix step
+keeps them, with `fix-mandate.md` ranked above them, and `run-panel.sh` switches the plugin
+off for each lens. The manager and the fix-diff reviewer are Agent subagents, which a
+plugin cannot exempt for you; add this to `env` in your Claude Code `settings.json`:
+
+```json
+{ "env": { "PONYTAIL_SUBAGENT_MATCHER": "^(?!qa-panel:)" } }
+```
+
+Every other subagent still gets ponytail's rules.
+
 ## `second_opinion` — reviewers from other model providers
 
 `--double`, `--triple` and `--reviewer=<name>` add a review from a model outside the
