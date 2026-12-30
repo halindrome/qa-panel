@@ -2314,8 +2314,9 @@ printf '%s|%s|%s|preflight|0|%s|%s|%s|%s\n' \
 # Values only, no prose: the manager's contract lives in agents/qa-manager.md,
 # which the manager reads for itself.
 MANAGER_BRIEF="$QA_SCRATCH/manager-brief.txt"
-# Recorded per round at the manager spawn; a leftover must not pass as this round's.
-rm -f "$QA_SCRATCH/parent-mode"
+# One round's mode and panel record; a leftover must not pass as this round's, even when
+# the driver never runs.
+rm -f "$QA_SCRATCH/parent-mode" "$QA_SCRATCH/panel-models.json" "$QA_SCRATCH/panel-mode.json"
 {
   printf 'target_abs=%s\n'             "$TARGET_ABS"
   # The short name, alongside the path. set-phase.sh rebuilds the status line's

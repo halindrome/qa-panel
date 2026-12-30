@@ -3282,9 +3282,13 @@ r=$(mkfixture "feature/x" "main")
 # A mode left by a round whose panel never ran must not pass as this round's.
 out=$(GLAB_STUB_NOTES='[]' run_preflight "$r" 73 mono); note_scratch "$out"
 _pmf="$(dirname "$(jq -r .manager_brief_path <<<"$out")")/parent-mode"
+# ...nor may a panel record, on a round whose driver never runs.
+echo '{}' > "${_pmf%/*}/panel-models.json"; echo '{}' > "${_pmf%/*}/panel-mode.json"
 echo bypassPermissions > "$_pmf"
 out=$(GLAB_STUB_NOTES='[]' run_preflight "$r" 73 mono)
 eq "preflight clears a stale captured permission mode" "$([ -e "$_pmf" ] && echo present || echo gone)" "gone"
+eq "  and last round's panel record" \
+   "$(ls "${_pmf%/*}"/panel-models.json "${_pmf%/*}"/panel-mode.json 2>/dev/null | wc -l | tr -d ' ')" "0"
 out=$(GLAB_STUB_NOTES='[]' run_preflight "$r" 73 mono)
 eq "no notes -> round 1" "$(jq -r '.round' <<<"$out")" "1"
 prop=$(jq -r '.proportionality_path' <<<"$out")
@@ -3515,6 +3519,8 @@ JSON
               {tool_name:"Bash",tool_use_id:"a",tool_input:{command:"SECRET-INPUT"}},
               {tool_name:"Write",tool_use_id:"b",tool_input:{content:"SECRET-INPUT"}},
               {tool_name:"Bash",tool_use_id:"c",tool_input:{command:"SECRET-INPUT"}}]' ;;
+  # SIGKILL the driver mid-panel: this lens's subshell is our parent, the driver its.
+  killdriver) kill -9 "$(ps -o ppid= -p "$PPID" | tr -d ' ')"; envelope "claude-opus-5" "$SO" ;;
   *)        envelope "claude-opus-5" "$SO" ;;
 esac
 STUB
@@ -3740,9 +3746,24 @@ rm -f "$p/scratch/raw-test-quality.json"
 jq 'del(."test-quality")' "$p/scratch/panel-models.json" > "$p/pm" && mv "$p/pm" "$p/scratch/panel-models.json"
 eq "a lens with no run record is unrecorded" \
    "$(bash "$p/plugin/lib/permission-summary.sh" "$p/scratch" | jq -c '.unrecorded')" '["test-quality"]'
-rm -f "$p/scratch/panel-mode.json"
-eq "no panel ran -> not-recorded, never an empty list of refusals" \
-   "$(bash "$p/plugin/lib/permission-summary.sh" "$p/scratch" | jq -c '[.state,.denied]')" '["not-recorded",null]'
+# The scratch dir outlives the round. A driver that stops before writing its record
+# must not leave the last round's refusals to be read as this round's.
+stale_case() {  # $1 label, then the command that stops short
+  local label="$1"; shift
+  printf 'plan\n' > "$p/scratch/parent-mode"
+  FAKE_MODES="contract-security:denied" run_panel "$p" >/dev/null 2>&1
+  "$@" >/dev/null 2>&1
+  eq "$label -> not-recorded, never an earlier round's refusals" \
+     "$(bash "$p/plugin/lib/permission-summary.sh" "$p/scratch" | jq -c '[.state,.denied]')" '["not-recorded",null]'
+  eq "  ...and the note does not say none" \
+     "$(bash "$p/plugin/lib/permission-summary.sh" "$p/scratch" --note | grep -c 'Refused lens tool calls: not recorded')" "1"
+}
+killed() { printf 'plan\n' > "$p/scratch/parent-mode"; FAKE_MODES="contract-security:killdriver" run_panel "$p"; }
+stale_case "driver killed mid-panel" killed
+stale_case "driver exits 2 (usage)" run_panel "$p" --no-such-flag
+cp "$p/scratch/manager-brief.txt" "$p/brief.bak"
+no_lenses() { sed 's/^lenses=.*/lenses=[]/' "$p/brief.bak" > "$p/scratch/manager-brief.txt"; run_panel "$p"; cp "$p/brief.bak" "$p/scratch/manager-brief.txt"; }
+stale_case "driver exits 5 (unusable brief)" no_lenses
 rm -rf "$p"
 
 # --- the sequential path: the log is derived from the reviewer's transcript ---------

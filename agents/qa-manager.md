@@ -155,7 +155,9 @@ so cross-check it against the run record in `panel-models.json` rather than trea
 either value as evidence on its own.
 
 **Refused calls and permission mode:** the lenses run in the parent session's mode, and
-nobody can answer a prompt. Put the output of
+nobody is there to answer a prompt, so a call needing approval is refused, unless a
+`PermissionRequest` hook in the operator's settings approves it (it then runs and is not
+listed). Put the output of
 `bash "$CLAUDE_PLUGIN_ROOT/lib/permission-summary.sh" "$qa_scratch" --note` in the
 round note, and when it reports anything but a passed mode with no refusals, say so
 in one clause of `blocking_summary`: a refused call is a gap in the review.

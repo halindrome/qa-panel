@@ -50,6 +50,9 @@ S="${1:-}"
 [ -n "$S" ] || die_usage "usage: run-panel.sh <scratch-dir> [--skip-contract-verification]"
 shift
 [ -d "$S" ] || die_usage "no such scratch dir: $S"
+# The scratch dir outlives the round, and permission-summary.sh reads these two as this
+# round's record. Clear them before anything below can exit.
+rm -f "$S/panel-models.json" "$S/panel-mode.json"
 
 SKIP_CONTRACT=false
 while [ $# -gt 0 ]; do
@@ -215,7 +218,9 @@ bash "$HERE/set-phase.sh" "$S" lenses >/dev/null \
 # given none takes the settings default, whatever the session is in.
 # lib/parent-mode-hook.sh records it at the manager spawn, and it is consumed here so
 # one round's mode cannot pass for a later one's. Plan and manual pass unchanged: a
-# call needing approval is refused and named in the results. When none is recorded,
+# call needing approval is refused and named in the results, unless a PermissionRequest
+# hook in the operator's settings approves it: it then runs. Do NOT bypass that hook,
+# which answers for the parent session too. When none is recorded,
 # pass no flag and say so; do NOT substitute a stricter mode or stop the round.
 PARENT_MODE=$(cat "$S/parent-mode" 2>/dev/null)
 rm -f "$S/parent-mode"
