@@ -12,6 +12,7 @@
 #   Pre + PostToolUseFailure   the call ran and failed (`err` holds the reason)
 #   Pre alone                  the call never ran: a hook or permission blocked it, or
 #                              the lens was killed mid-call
+# `mode` is the permission mode the lens ran in at that call, as hook input spells it.
 # `ms` is Claude Code's own measurement of the call, present on the Post events only.
 #
 # Never fails a lens: every path exits 0, and nothing is written to stdout, which a
@@ -26,6 +27,7 @@ jq -c '{
   ev:   .hook_event_name,
   tool: .tool_name,
   id:   .tool_use_id,
+  mode: .permission_mode,
   ms:   .duration_ms,
   err:  (if .error then (.error | tostring | .[0:200]) else null end),
   in:   ((.tool_input // {})

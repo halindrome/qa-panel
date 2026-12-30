@@ -154,6 +154,14 @@ other direction too — a lens once reported `cmm+ctx` while making zero graph c
 so cross-check it against the run record in `panel-models.json` rather than treating
 either value as evidence on its own.
 
+**Refused calls and permission mode:** the lenses run in the parent session's mode, and
+nobody is there to answer a prompt, so a call needing approval is refused, unless a
+`PermissionRequest` hook in the operator's settings approves it (it then runs and is not
+listed). Put the output of
+`bash "$CLAUDE_PLUGIN_ROOT/lib/permission-summary.sh" "$qa_scratch" --note` in the
+round note, and when it reports anything but a passed mode with no refusals, say so
+in one clause of `blocking_summary`: a refused call is a gap in the review.
+
 `ctx` or `cmm` alone is NOT a failure — loading the tools and then judging the graph
 unnecessary for a small diff is a correct call. A lens that OMITS the line is
 `unknown`: you cannot tell which review you got, so never assume the good case.
@@ -441,7 +449,8 @@ printf '%s' "<merged findings JSON array>" \
 Everything else in the schema below is **computed from the round's own artifacts** —
 counts, `round_has_critical_or_major`, both `qa_introduced_*` fields, `observations`,
 `failed_lenses` (what preflight asked for minus what landed), `lens_navigation`,
-`schema_change_detected`, `tree_mutated`, `note_path`. Do not pass them and do not
+`schema_change_detected`, `tree_mutated`, `lens_permissions` (the mode the lenses were
+given, and each lens's refused tools), `note_path`. Do not pass them and do not
 count them yourself: a number you count is a number that drifts, and
 `qa_introduced_blocking` exceeded its own denominator in 62 of 262 measured rounds.
 
@@ -478,6 +487,8 @@ For reference, the shape it emits:
   "qa_introduced_blocking": 0,
   "qa_introduced_total": 0,
   "tree_mutated": false,
+  "lens_permissions": { "state": "passed|undetermined|not-recorded", "mode": "<mode|null>",
+    "denied": { "<lens>": ["<tool>"] }, "mismatch": {}, "unrecorded": [] },
   "blocking_summary": "<=2 sentences: the confirmed critical/major findings, or 'none'",
   "decisions_needed": []
 }

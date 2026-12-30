@@ -1,5 +1,11 @@
 ---
 name: qa-cycle
+hooks:
+  PreToolUse:
+    - matcher: "Agent|Task"
+      hooks:
+        - type: command
+          command: bash "${CLAUDE_PLUGIN_ROOT}/lib/parent-mode-hook.sh"
 argument-hint: "<mr|pr-number> [target] [--double|--triple|--single] [--reviewer=<name>] [--non-interactive|--interactive] [--auto-approve] [--help]"
 description: "Run a structured QA review cycle on a merge request or pull request: one round, then as many further rounds as the findings justify, up to approval. Takes the MR/PR number and an optional target name (e.g. /qa-cycle 123, or /qa-cycle 123 api in a monorepo). Each round runs a deterministic preflight (branch sync, ownership, round derivation, security-scan delta), fans out a 3-6 lens reviewer panel, posts a round note, and gates approval behind an explicit policy. Every finding is grounded in a linked ticket's acceptance criteria or a regression the diff introduces. Proportionality escalates with the round number and the panel can declare diminishing returns, so the cycle ends rather than looping forever. Branches derive from the MR/PR at runtime, so no configuration is required for a single repo; targets, schema paths, and QA-agent credentials come from optional layered config."
 ---
@@ -290,8 +296,8 @@ spawn is refused** (no Agent nesting), fall back to sequential regardless — th
 subprocesses, so nesting never constrains the panel. `DOUBLE`/`TRIPLE` do **not** change
 routing; they only add second-opinion shims inside the manager.
 
-**Why a manager subagent, not the `Workflow` tool** — a clean main loop, and hooks that
-reach the lenses. Reviewer correctness depends on neither: `references/design-notes.md`.
+**Why a manager subagent, not `Workflow`:** a clean main loop
+(`references/design-notes.md`).
 
 So: **main spawns ONE `qa-manager` Agent** (background); it runs the panel with
 `lib/run-panel.sh` (each lens a `claude -p` subprocess, so the model cannot invent a
@@ -369,6 +375,9 @@ it here):
 - **All** lenses in `failed_lenses` → a FAILED round: no clean post, no approval, re-run.
   Some failed → the missing axes are not clean, and the note says so.
 - Read `note_path` only if you need the markdown; the verdict alone drives Steps 3B-3E.
+- `lens_permissions` anything but `state: passed` with `denied`, `mismatch` and
+  `unrecorded` all empty → tell the user, naming lens and tool: a refused call can leave
+  a review looking complete.
 - `tree_mutated: true` → a lens wrote to the shared working tree during the review.
   **Stop before Step 3B.** Show the changed paths and ask the user what to keep: some
   of this round's findings may describe the mutation rather than the MR, and a fix
@@ -380,9 +389,8 @@ it here):
   a sloppy fix. (At half or more of the blocking findings the manager also raises
   `diminishing_returns`, which is the decision that actually offers to stop.)
 
-**Never manage round cost by downgrading the model** — a cheaper reviewer is a weaker
-reviewer, which defeats the cycle. The levers are panel width (`lens_tags`) and the
-trivial-MR gate. Why the panel is not N× a serialized review: `references/design-notes.md`.
+**Never manage round cost by downgrading the model** — a cheaper reviewer defeats the
+cycle. The levers are panel width (`lens_tags`) and the trivial-MR gate.
 
 
 ## Step 3A / 3A.2 / 3A.3 — sequential fallback and extra reviewers

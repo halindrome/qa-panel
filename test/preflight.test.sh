@@ -3279,6 +3279,16 @@ rm -rf "$r"
 # (b) no notes -> round 1 and the LIGHT tier. Pairs with (a): together they prove
 # the tier tracks the round, so an inverted comparison fails one of the two.
 r=$(mkfixture "feature/x" "main")
+# A mode left by a round whose panel never ran must not pass as this round's.
+out=$(GLAB_STUB_NOTES='[]' run_preflight "$r" 73 mono); note_scratch "$out"
+_pmf="$(dirname "$(jq -r .manager_brief_path <<<"$out")")/parent-mode"
+# ...nor may a panel record, on a round whose driver never runs.
+echo '{}' > "${_pmf%/*}/panel-models.json"; echo '{}' > "${_pmf%/*}/panel-mode.json"
+echo bypassPermissions > "$_pmf"
+out=$(GLAB_STUB_NOTES='[]' run_preflight "$r" 73 mono)
+eq "preflight clears a stale captured permission mode" "$([ -e "$_pmf" ] && echo present || echo gone)" "gone"
+eq "  and last round's panel record" \
+   "$(ls "${_pmf%/*}"/panel-models.json "${_pmf%/*}"/panel-mode.json 2>/dev/null | wc -l | tr -d ' ')" "0"
 out=$(GLAB_STUB_NOTES='[]' run_preflight "$r" 73 mono)
 eq "no notes -> round 1" "$(jq -r '.round' <<<"$out")" "1"
 prop=$(jq -r '.proportionality_path' <<<"$out")
@@ -3360,6 +3370,7 @@ mkpanel() {   # -> echoes a root dir with plugin/, repo/, scratch/, bin/
   cp "$RUNPANEL_SRC" "$plugin/lib/run-panel.sh"
   cp "$REPO_SRC/lib/lens-landed.sh" "$REPO_SRC/lib/set-phase.sh" \
      "$REPO_SRC/lib/lens-tool-log.sh" "$REPO_SRC/lib/lens-tools-summary.sh" "$plugin/lib/"
+  cp "$REPO_SRC/lib/permission-summary.sh" "$plugin/lib/" 2>/dev/null
   # The shipped catalog goes into the SCRATCH dir, as preflight's resolved copy
   # (with no `lenses` config the resolution is the identity), and deliberately NOT
   # into plugin/config: the driver must read only the resolved file.
@@ -3423,12 +3434,22 @@ mode=$(printf '%s\n' ${FAKE_MODES:-} | sed -n "s/^$lens://p")
 # Payload keys are those a live `claude -p` 2.1.284 delivered on 2026-09-30. The
 # three calls are the three shapes the log must distinguish: ran and succeeded, ran
 # and failed, never ran (a gate blocked it -- Pre with no Post).
-settings=""; prev=""
-for a in "$@"; do [ "$prev" = "--settings" ] && settings="$a"; prev="$a"; done
+settings=""; prev=""; pm=""
+for a in "$@"; do
+  [ "$prev" = "--settings" ] && settings="$a"
+  [ "$prev" = "--permission-mode" ] && pm="$a"
+  prev="$a"
+done
+# Hook payloads spell manual as `default`. FAKE_EFFECTIVE is a CLI that ran the lens
+# in some other mode than the one asked for.
+[ "$pm" = manual ] && pm=default
+pm="${FAKE_EFFECTIVE:-${pm:-auto}}"
 if [ -n "$settings" ] && [ -f "$settings" ]; then
   fire() {  # $1 event, $2 payload
     jq -r --arg e "$1" '.hooks[$e][]?.hooks[]?.command' "$settings" \
-      | while IFS= read -r c; do printf '%s' "$2" | bash -c "$c"; done
+      | while IFS= read -r c; do
+          printf '%s' "$2" | jq -c --arg m "$pm" '.permission_mode=$m' | bash -c "$c"
+        done
   }
   fire PreToolUse '{"hook_event_name":"PreToolUse","tool_name":"mcp__codebase-memory-mcp__search_graph","tool_use_id":"t1","tool_input":{"name_pattern":"foo"}}'
   fire PostToolUse '{"hook_event_name":"PostToolUse","tool_name":"mcp__codebase-memory-mcp__search_graph","tool_use_id":"t1","tool_input":{"name_pattern":"foo"},"duration_ms":12}'
@@ -3494,6 +3515,12 @@ case "$mode" in
                           "costUSD": 2.80 } } }
 JSON
     ;;
+  denied)   envelope "claude-opus-5" "$SO" | jq '.permission_denials = [
+              {tool_name:"Bash",tool_use_id:"a",tool_input:{command:"SECRET-INPUT"}},
+              {tool_name:"Write",tool_use_id:"b",tool_input:{content:"SECRET-INPUT"}},
+              {tool_name:"Bash",tool_use_id:"c",tool_input:{command:"SECRET-INPUT"}}]' ;;
+  # SIGKILL the driver mid-panel: this lens's subshell is our parent, the driver its.
+  killdriver) kill -9 "$(ps -o ppid= -p "$PPID" | tr -d ' ')"; envelope "claude-opus-5" "$SO" ;;
   *)        envelope "claude-opus-5" "$SO" ;;
 esac
 STUB
@@ -3624,6 +3651,119 @@ eq "  and says the panel is what it measured" "$(jq -r '.review_path' <<<"$summ"
 # Invariant 2: a lens with no log did not report zero tools -- it reported nothing.
 eq "  summary: a lens with no log is not-recorded, not zero calls" \
    "$(jq -c '.lenses."test-quality"' <<<"$summ")" '{"state":"not-recorded"}'
+rm -rf "$p"
+
+# --- the parent session's permission mode ---------------------------------------
+# Captured by the skill's PreToolUse hook on the manager spawn, consumed by the
+# driver, and passed to every lens: a `claude -p` lens otherwise takes the settings
+# default, whatever this session is in.
+eq "SKILL.md frontmatter registers the capture hook on the Agent call" \
+   "$(awk '/^---$/{n++; next} n==1' "$REPO_SRC/skills/qa-cycle/SKILL.md" \
+      | grep -cE 'matcher: "Agent\|Task"|lib/parent-mode-hook\.sh')" "2"
+pmh="$REPO_SRC/lib/parent-mode-hook.sh"
+ht=$(mktemp -d); mkdir "$ht/s c"; printf 'x=1\n' > "$ht/s c/manager-brief.txt"
+spawn() {  # $1 tool, $2 subagent_type, $3 mode, $4 brief path
+  jq -nc --arg t "$1" --arg a "$2" --arg m "$3" --arg b "$4" \
+    '{hook_event_name:"PreToolUse",tool_name:$t,permission_mode:$m,
+      tool_input:{subagent_type:$a,prompt:("brief_path=" + $b + "\npost_note=true")}}'
+}
+o=$(spawn Agent qa-panel:qa-manager plan "$ht/s c/manager-brief.txt" | bash "$pmh"); rc=$?
+eq "hook on the manager spawn: exit 0, no stdout (stdout is a decision)" "$rc:$o" "0:"
+eq "  records the mode beside the brief" "$(cat "$ht/s c/parent-mode" 2>/dev/null)" "plan"
+rm -f "$ht/s c/parent-mode"
+spawn Agent qa-panel:qa-manager auto "$ht/s c/manager-brief.txt" \
+  | jq -c '.tool_input.prompt |= sub("brief_path="; "brief_path: ")' | bash "$pmh"
+eq "  tolerates a loosely written brief_path line" "$(cat "$ht/s c/parent-mode" 2>/dev/null)" "auto"
+rm -f "$ht/s c/parent-mode"
+spawn Agent qa-panel:qa-reviewer plan "$ht/s c/manager-brief.txt" | bash "$pmh"
+spawn Bash qa-panel:qa-manager plan "$ht/s c/manager-brief.txt" | bash "$pmh"
+spawn Agent qa-panel:qa-manager plan "$ht/nowhere/manager-brief.txt" | bash "$pmh"
+printf 'not json' | bash "$pmh"; rc=$?
+eq "  any other call records nothing, and never fails" \
+   "$rc:$(find "$ht" -name parent-mode | wc -l | tr -d ' ')" "0:0"
+rm -rf "$ht"
+
+lens_flag() {  # $1 root -> the distinct --permission-mode values the lenses got
+  local f v out=""
+  for f in "$1"/scratch/argv-*.txt; do
+    v=$(sed -n 's/.*--permission-mode \([A-Za-z]*\).*/\1/p' "$f"); out="$out${v:-none}
+"
+  done
+  printf '%s' "$out" | sort -u | paste -sd, -
+}
+p=$(mkpanel)
+for pair in plan:plan default:manual manual:manual acceptEdits:acceptEdits auto:auto \
+            dontAsk:dontAsk bypassPermissions:bypassPermissions; do
+  printf '%s\n' "${pair%:*}" > "$p/scratch/parent-mode"
+  run_panel "$p" >/dev/null
+  eq "parent in ${pair%:*} -> every lens gets ${pair#*:}" "$(lens_flag "$p")" "${pair#*:}"
+  eq "  ...and nothing reports a mismatch" \
+     "$(bash "$p/plugin/lib/permission-summary.sh" "$p/scratch" | jq -c '[.state,.mode,.mismatch]')" \
+     "[\"passed\",\"${pair#*:}\",{}]"
+done
+eq "the captured mode is consumed: it cannot pass for a later round's" \
+   "$([ -e "$p/scratch/parent-mode" ] && echo present || echo gone)" "gone"
+run_panel "$p" >/dev/null; rc=$?
+eq "no captured mode -> the round still runs" "$rc" "0"
+eq "  and no --permission-mode is passed" "$(lens_flag "$p")" "none"
+summ=$(bash "$p/plugin/lib/permission-summary.sh" "$p/scratch")
+eq "  the results say it was not determined" "$(jq -c '[.state,.mode]' <<<"$summ")" '["undetermined",null]'
+eq "  ...in the note too" \
+   "$(bash "$p/plugin/lib/permission-summary.sh" "$p/scratch" --note | grep -c 'NOT DETERMINED')" "1"
+eq "  no refusals reads as none" "$(jq -c '.denied' <<<"$summ")" '{}'
+printf 'yolo\n' > "$p/scratch/parent-mode"
+run_panel "$p" >/dev/null 2>&1
+eq "an unrecognised mode is not passed on" "$(lens_flag "$p")" "none"
+
+printf 'plan\n' > "$p/scratch/parent-mode"
+FAKE_EFFECTIVE=auto FAKE_MODES="contract-security:denied" run_panel "$p" >/dev/null
+eq "panel-models.json keeps the denial count" \
+   "$(jq -r '."contract-security".permission_denials' "$p/scratch/panel-models.json")" "3"
+eq "  and names the refused tools" \
+   "$(jq -c '."contract-security".denied_tools' "$p/scratch/panel-models.json")" '["Bash","Write"]'
+summ=$(bash "$p/plugin/lib/permission-summary.sh" "$p/scratch")
+eq "  summary names tool and lens" "$(jq -c '.denied' <<<"$summ")" '{"contract-security":["Bash","Write"]}'
+eq "  a lens that ran in another mode is reported" \
+   "$(jq -r '.mismatch."test-quality"' <<<"$summ")" "auto"
+note=$(bash "$p/plugin/lib/permission-summary.sh" "$p/scratch" --note)
+eq "  the note names tool and lens" "$(grep -c 'contract-security: Bash, Write' <<<"$note")" "1"
+eq "  and the mismatch" "$(grep -c 'test-quality ran in auto' <<<"$note")" "1"
+eq "  tool input is published nowhere" \
+   "$(printf '%s%s%s' "$summ" "$note" "$(cat "$p/scratch/panel-models.json")" | grep -c SECRET-INPUT)" "0"
+jq -n --arg t "$p/repo" '{round:2, target_abs:$t, lenses:["contract-security","regression-edges","test-quality"]}' \
+  > "$p/scratch/preflight.json"
+ret=$(echo '[]' | bash "$REPO_SRC/lib/round-return.sh" "$p/scratch" --contract-all-pass true 2>/dev/null)
+eq "  round-return carries it to the compact verdict" \
+   "$(jq -c '.lens_permissions.denied' <<<"$ret")" '{"contract-security":["Bash","Write"]}'
+
+# A lens whose hook log names no mode cannot be said to have run in the one passed.
+jq '."test-quality".permission_modes = []' "$p/scratch/panel-models.json" > "$p/pm" && cp "$p/pm" "$p/scratch/panel-models.json"
+eq "a lens with no recorded mode is not reported as matching" \
+   "$(bash "$p/plugin/lib/permission-summary.sh" "$p/scratch" | jq -r '.mismatch."test-quality"')" "an unverified mode"
+
+# A lens with no run record has unknown refusals, which is not "none".
+rm -f "$p/scratch/raw-test-quality.json"
+jq 'del(."test-quality")' "$p/scratch/panel-models.json" > "$p/pm" && mv "$p/pm" "$p/scratch/panel-models.json"
+eq "a lens with no run record is unrecorded" \
+   "$(bash "$p/plugin/lib/permission-summary.sh" "$p/scratch" | jq -c '.unrecorded')" '["test-quality"]'
+# The scratch dir outlives the round. A driver that stops before writing its record
+# must not leave the last round's refusals to be read as this round's.
+stale_case() {  # $1 label, then the command that stops short
+  local label="$1"; shift
+  printf 'plan\n' > "$p/scratch/parent-mode"
+  FAKE_MODES="contract-security:denied" run_panel "$p" >/dev/null 2>&1
+  "$@" >/dev/null 2>&1
+  eq "$label -> not-recorded, never an earlier round's refusals" \
+     "$(bash "$p/plugin/lib/permission-summary.sh" "$p/scratch" | jq -c '[.state,.denied]')" '["not-recorded",null]'
+  eq "  ...and the note does not say none" \
+     "$(bash "$p/plugin/lib/permission-summary.sh" "$p/scratch" --note | grep -c 'Refused lens tool calls: not recorded')" "1"
+}
+killed() { printf 'plan\n' > "$p/scratch/parent-mode"; FAKE_MODES="contract-security:killdriver" run_panel "$p"; }
+stale_case "driver killed mid-panel" killed
+stale_case "driver exits 2 (usage)" run_panel "$p" --no-such-flag
+cp "$p/scratch/manager-brief.txt" "$p/brief.bak"
+no_lenses() { sed 's/^lenses=.*/lenses=[]/' "$p/brief.bak" > "$p/scratch/manager-brief.txt"; run_panel "$p"; cp "$p/brief.bak" "$p/scratch/manager-brief.txt"; }
+stale_case "driver exits 5 (unusable brief)" no_lenses
 rm -rf "$p"
 
 # --- the sequential path: the log is derived from the reviewer's transcript ---------

@@ -50,6 +50,9 @@ S="${1:-}"
 [ -n "$S" ] || die_usage "usage: run-panel.sh <scratch-dir> [--skip-contract-verification]"
 shift
 [ -d "$S" ] || die_usage "no such scratch dir: $S"
+# The scratch dir outlives the round, and permission-summary.sh reads these two as this
+# round's record. Clear them before anything below can exit.
+rm -f "$S/panel-models.json" "$S/panel-mode.json"
 
 SKIP_CONTRACT=false
 while [ $# -gt 0 ]; do
@@ -211,6 +214,24 @@ snap > "$S/tree-before.txt"
 bash "$HERE/set-phase.sh" "$S" lenses >/dev/null \
   || echo "run-panel: could not stamp phase=lenses; the round is unaffected but the stall fuse is on the short setting" >&2
 
+# The parent session's permission mode, passed to every lens. A `claude -p` lens
+# given none takes the settings default, whatever the session is in.
+# lib/parent-mode-hook.sh records it at the manager spawn, and it is consumed here so
+# one round's mode cannot pass for a later one's. Plan and manual pass unchanged: a
+# call needing approval is refused and named in the results, unless a PermissionRequest
+# hook in the operator's settings approves it: it then runs. Do NOT bypass that hook,
+# which answers for the parent session too. When none is recorded,
+# pass no flag and say so; do NOT substitute a stricter mode or stop the round.
+PARENT_MODE=$(cat "$S/parent-mode" 2>/dev/null)
+rm -f "$S/parent-mode"
+case "$PARENT_MODE" in
+  default) PARENT_MODE=manual ;;   # hook input's spelling of manual
+  acceptEdits|auto|bypassPermissions|manual|dontAsk|plan) : ;;
+  *) PARENT_MODE=""
+     echo "run-panel: parent permission mode not determined; lenses use the settings default" >&2 ;;
+esac
+jq -nc --arg m "$PARENT_MODE" '{mode: (if $m == "" then null else $m end)}' > "$S/panel-mode.json"
+
 # ---------------------------------------------------------------------------
 # Prompt composition.
 #
@@ -339,6 +360,7 @@ for lens in $LENSES; do
                 --strict-mcp-config --mcp-config "$LENS_MCP" \
                 --no-session-persistence --settings "$HOOKS" \
                 --output-format json --json-schema "$SCHEMA"
+    [ -z "$PARENT_MODE" ] || set -- "$@" --permission-mode "$PARENT_MODE"
     # The hook appends here; it exits 0 without writing when this is unset.
     export QA_LENS_LOG="$S/tools-$lens.jsonl"
     # --no-session-persistence: up to six lenses run concurrently in ONE checkout,
@@ -467,7 +489,10 @@ snap > "$S/tree-after.txt"
     _mc=below_floor
     allowed "$(jq -r ".modelUsage | to_entries | max_by($_rank) | .key" "$f" 2>/dev/null)" \
       && _mc=allowed
-    _pm=$(jq -c --arg mc "$_mc" \
+    # The modes the lens's own hook input reported: what it ran in, not what was asked.
+    _ran=$(jq -sc '[.[].mode // empty | if . == "default" then "manual" else . end] | unique' \
+             "$S/tools-$lens.jsonl" 2>/dev/null)
+    _pm=$(jq -c --arg mc "$_mc" --argjson ran "${_ran:-[]}" \
             '{ model: (.modelUsage | to_entries
                  | max_by((.value.inputTokens // 0) + (.value.cacheReadInputTokens // 0)
                           + (.value.cacheCreationInputTokens // 0)) | .key),
@@ -476,6 +501,8 @@ snap > "$S/tree-after.txt"
              cost_usd: .total_cost_usd, num_turns: .num_turns,
              duration_ms: .duration_ms,
              permission_denials: (.permission_denials | length),
+             denied_tools: ([.permission_denials[]?.tool_name] | unique),
+             permission_modes: $ran,
              stop_reason: .stop_reason }' "$f" 2>/dev/null)
     printf '%s' "${_pm:-null}"
   done
