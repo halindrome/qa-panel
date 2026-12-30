@@ -123,6 +123,8 @@ SCHEMA=$(for f in "$S"/lens-*.json; do
            jq -r '.schema_change_detected // false' "$f" 2>/dev/null
          done | grep -qx true && echo true || echo "$PF_SCHEMA")
 
+PERMS=$(bash "$HERE/permission-summary.sh" "$S" 2>/dev/null)
+
 TREE_MUTATED=false
 if [ -f "$S/tree-before.txt" ] && [ -f "$S/tree-after.txt" ]; then
   cmp -s "$S/tree-before.txt" "$S/tree-after.txt" || TREE_MUTATED=true
@@ -169,6 +171,7 @@ jq -n \
   --argjson obs "$OBS" --argjson obs_n "$OBS_N" \
   --argjson qib "$QI_BLOCKING" --argjson qit "$QI_TOTAL" \
   --argjson tree "$TREE_MUTATED" \
+  --argjson perms "${PERMS:-null}" \
   --arg summary "$SUMMARY" \
   --argjson decisions "$DECISIONS" \
   '{round: $round,
@@ -178,6 +181,7 @@ jq -n \
     schema_change_detected: $schema,
     failed_lenses: $failed,
     lens_navigation: $nav,
+    lens_permissions: $perms,
     note_path: $note,
     note_posted: $posted,
     note_url: $note_url,

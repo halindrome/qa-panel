@@ -26,6 +26,7 @@ jq -c '{
   ev:   .hook_event_name,
   tool: .tool_name,
   id:   .tool_use_id,
+  mode: .permission_mode,
   ms:   .duration_ms,
   err:  (if .error then (.error | tostring | .[0:200]) else null end),
   in:   ((.tool_input // {})

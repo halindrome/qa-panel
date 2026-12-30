@@ -27,6 +27,10 @@ via qa_introduced_total and routed by SKILL.md Step 3B.>
 
 <merged-or-claude-only report body>
 
+<panel rounds only: the output of `permission-summary.sh "$QA_SCRATCH" --note`, one
+line each as printed. It names the mode the lenses got and each lens's refused tools;
+never add a denial's input.>
+
 <from round 2 on, the fix-diff review (SKILL.md Step 3B.5). BOTH values, always:>
 Fix review: <clean | findings, N addressed and amended into this round's commit
              | skipped:round-1 | skipped:no-fix-commit | skipped:spawn-refused>
