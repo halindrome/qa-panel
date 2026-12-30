@@ -5,7 +5,7 @@
 #
 # Usage:  permission-summary.sh <scratch-dir> [--note]
 # Output: {"state": passed|undetermined|not-recorded, "mode": <mode passed>|null,
-#          "denied": {<lens>: [tool, ...]}|null, "mismatch": {<lens>: <mode it ran in>},
+#          "denied": {<lens>: [tool, ...]}|null, "mismatch": {<lens>: <mode it ran in, or unverified>},
 #          "unrecorded": [<lens with no run record, so its refusals are unknown>]}
 #
 # `not-recorded` means no panel wrote a record: `denied` is then null, never {}.
@@ -33,7 +33,8 @@ OUT=$(jq -nc --arg lenses "$LENSES" --arg mode "$MODE" --arg models "$MODELS" '
           denied: ($got | with_entries(.value |= (.denied_tools // []))
                         | with_entries(select(.value != []))),
           mismatch: (if $m.mode == null then {} else
-                      $got | with_entries(.value |= ((.permission_modes // []) - [$m.mode] | join(", ")))
+                      $got | with_entries(.value |= (if (.permission_modes // []) == [] then "an unverified mode"
+                                                     else .permission_modes - [$m.mode] | join(", ") end))
                            | with_entries(select(.value != "")) end),
           unrecorded: ($want - ($got | keys)) }
     end') || exit 5

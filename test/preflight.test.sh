@@ -3665,6 +3665,10 @@ o=$(spawn Agent qa-panel:qa-manager plan "$ht/s c/manager-brief.txt" | bash "$pm
 eq "hook on the manager spawn: exit 0, no stdout (stdout is a decision)" "$rc:$o" "0:"
 eq "  records the mode beside the brief" "$(cat "$ht/s c/parent-mode" 2>/dev/null)" "plan"
 rm -f "$ht/s c/parent-mode"
+spawn Agent qa-panel:qa-manager auto "$ht/s c/manager-brief.txt" \
+  | jq -c '.tool_input.prompt |= sub("brief_path="; "brief_path: ")' | bash "$pmh"
+eq "  tolerates a loosely written brief_path line" "$(cat "$ht/s c/parent-mode" 2>/dev/null)" "auto"
+rm -f "$ht/s c/parent-mode"
 spawn Agent qa-panel:qa-reviewer plan "$ht/s c/manager-brief.txt" | bash "$pmh"
 spawn Bash qa-panel:qa-manager plan "$ht/s c/manager-brief.txt" | bash "$pmh"
 spawn Agent qa-panel:qa-manager plan "$ht/nowhere/manager-brief.txt" | bash "$pmh"
@@ -3725,6 +3729,11 @@ jq -n --arg t "$p/repo" '{round:2, target_abs:$t, lenses:["contract-security","r
 ret=$(echo '[]' | bash "$REPO_SRC/lib/round-return.sh" "$p/scratch" --contract-all-pass true 2>/dev/null)
 eq "  round-return carries it to the compact verdict" \
    "$(jq -c '.lens_permissions.denied' <<<"$ret")" '{"contract-security":["Bash","Write"]}'
+
+# A lens whose hook log names no mode cannot be said to have run in the one passed.
+jq '."test-quality".permission_modes = []' "$p/scratch/panel-models.json" > "$p/pm" && cp "$p/pm" "$p/scratch/panel-models.json"
+eq "a lens with no recorded mode is not reported as matching" \
+   "$(bash "$p/plugin/lib/permission-summary.sh" "$p/scratch" | jq -r '.mismatch."test-quality"')" "an unverified mode"
 
 # A lens with no run record has unknown refusals, which is not "none".
 rm -f "$p/scratch/raw-test-quality.json"

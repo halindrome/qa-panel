@@ -19,7 +19,7 @@ brief=$(jq -r '
   select((.tool_name == "Agent" or .tool_name == "Task")
          and .tool_input.subagent_type == "qa-panel:qa-manager")
   | .tool_input.prompt
-  | capture("brief_path=[\"'\''`]?(?<p>[^\n\"'\''`]*manager-brief\\.txt)").p' <<<"$in")
+  | capture("brief_path *[=:] *[\"'\''`]?(?<p>[^\n\"'\''`]*manager-brief\\.txt)").p' <<<"$in")
 [ -n "$brief" ] && [ -f "$brief" ] || exit 0
 jq -r '.permission_mode // empty' <<<"$in" > "$(dirname "$brief")/parent-mode"
 exit 0

@@ -296,7 +296,8 @@ spawn is refused** (no Agent nesting), fall back to sequential regardless — th
 subprocesses, so nesting never constrains the panel. `DOUBLE`/`TRIPLE` do **not** change
 routing; they only add second-opinion shims inside the manager.
 
-**Why a manager subagent, not `Workflow`:** `references/design-notes.md`.
+**Why a manager subagent, not `Workflow`:** a clean main loop
+(`references/design-notes.md`).
 
 So: **main spawns ONE `qa-manager` Agent** (background); it runs the panel with
 `lib/run-panel.sh` (each lens a `claude -p` subprocess, so the model cannot invent a
@@ -374,9 +375,9 @@ it here):
 - **All** lenses in `failed_lenses` → a FAILED round: no clean post, no approval, re-run.
   Some failed → the missing axes are not clean, and the note says so.
 - Read `note_path` only if you need the markdown; the verdict alone drives Steps 3B-3E.
-- `lens_permissions` with `state: undetermined`, or any `denied`, `mismatch` or
-  `unrecorded` → tell the user, naming lens and tool: a refused call can leave a review
-  looking complete.
+- `lens_permissions` anything but `state: passed` with `denied`, `mismatch` and
+  `unrecorded` all empty → tell the user, naming lens and tool: a refused call can leave
+  a review looking complete.
 - `tree_mutated: true` → a lens wrote to the shared working tree during the review.
   **Stop before Step 3B.** Show the changed paths and ask the user what to keep: some
   of this round's findings may describe the mutation rather than the MR, and a fix

@@ -157,7 +157,7 @@ either value as evidence on its own.
 **Refused calls and permission mode:** the lenses run in the parent session's mode, and
 nobody can answer a prompt. Put the output of
 `bash "$CLAUDE_PLUGIN_ROOT/lib/permission-summary.sh" "$qa_scratch" --note` in the
-round note, and when it reports a refusal, a mismatch or a mode NOT DETERMINED, say so
+round note, and when it reports anything but a passed mode with no refusals, say so
 in one clause of `blocking_summary`: a refused call is a gap in the review.
 
 `ctx` or `cmm` alone is NOT a failure — loading the tools and then judging the graph
